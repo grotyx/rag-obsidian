@@ -103,6 +103,7 @@ import {
   replaceCitations,
   extractCitekeys,
   anchorsToCitekeys,
+  citedNumbers,
   splitAtReferences,
   replaceSummaryBlock,
   parseCiteItems,
@@ -133,7 +134,6 @@ import {
 } from "../src/data/reference";
 import { DEFAULT_SETTINGS, effective, openaiKey, openaiKeyMissing, originOf } from "../src/types";
 import { OpenAIProvider } from "../src/index/providers/openai";
-import { citedNumbers } from "../src/util/anchors";
 import { applyScreening, dedupeKq, hasKq, kqChipIds, kqChoices, kqKey, toggleKq } from "../src/data/screening";
 import { robMarkdown, RobRecord, toRobRecord } from "../src/data/rob";
 import { prismaCounts, prismaMarkdown, PrismaRecord, toPrismaRecord } from "../src/data/prisma";
@@ -4538,8 +4538,8 @@ check(
   const ks = ["a", "b", "c"];
   check(anchorsToCitekeys("x [1, 3] y [1–2] z [2][3]", ks) === "x [@a; @c] y [@a; @b] z [@b; @c]", "anchorsToCitekeys: list, range, adjacent");
   check(anchorsToCitekeys("x [1, 9] [2020] [2019–2021] [1–9]", ks) === "x [1, 9] [2020] [2019–2021] [1–9]", "anchorsToCitekeys: unknown number or year leaves the run as written");
-  check(markDanglingAnchors("a [1] b [4] c [2, 7] d [2020] e `[9]`", 3) === "a [1] b [?] c [2][?] d [2020] e `[9]`", "markDanglingAnchors: out of range becomes [?], years and code stay");
-  check(historyAnchors("p [1, 2] q [5] r [2020]", ["a", "b"]) === "p [@a; @b] q  r [2020]" && historyAnchors("p [1–2]") === "p ", "historyAnchors: resolves lists / ranges, strips unknowns");
+  check(markDanglingAnchors("a [1] b [4] c [2, 7] d [2020] e `[9]`", 3) === "a [1] b [?] c [2, 7] d [2020] e `[9]`", "markDanglingAnchors: plain [n] out of range becomes [?]; lists, years and code stay");
+  check(historyAnchors("p [1, 2] q [5] r [2020]", ["a", "b"]) === "p [@a; @b] q  r [2020]" && historyAnchors("p [1–2] [3]") === "p [1–2] ", "historyAnchors: resolves lists / ranges, strips unknown [n], leaves unknown lists");
 
   // coupled candidates honour the reference filters (retracted paper must not slip in)
   const mkHit = (citekey: string) => ({ id: citekey, citekey, title: citekey, section: "abstract", year: 2020, text: "t", score: 1 });
@@ -4626,8 +4626,8 @@ check(
   check(hl.length === 1 && hl[0].text === "first line ## Heading last", `extractPdfHighlights: sticky-note whitespace collapsed to one line (${JSON.stringify(hl)})`);
 
   // ASTRA UX / CARBON UX 5: which sources the answer cites
-  check([...citedNumbers("A [1]. B [3, 4] and [6-8], not [x] or 2.")].join() === "1,3,4,6,7,8", "citedNumbers: [n], [a, b] and [a-b]");
-  check(citedNumbers("no anchors").size === 0, "citedNumbers: none");
+  check([...citedNumbers("A [1]. B [3, 4] and [6-8], not [x] or 2.", 8)].join() === "1,3,4,6,7,8", "citedNumbers: [n], [a, b] and [a-b]");
+  check(citedNumbers("no anchors", 3).size === 0, "citedNumbers: none");
 }
 
 
@@ -4921,6 +4921,55 @@ check(
     const ed = await runLlm({ content: sumNote, fm: fm0, resummarize: true, meddle: (x) => { x.content = x.content.replace("old text", "surgeon edit"); } });
     check(ed.content.includes("surgeon edit") && !ed.content.includes("model text") && ed.header.summary_model === "old", "re-summarize: a summary edited while the model worked is kept, labels untouched");
   }
+
+// ── 0.11.8 r2 chat-writing ──
+{
+  const { markDanglingAnchors, historyAnchors, citeTrigger } = await import("../src/cite/bibliography");
+  const { keepExistingTarget, textHash } = await import("../src/util/sanitize");
+
+  // prose brackets are not anchors unless every number is a source
+  for (const prose of ["VAS [0-10]", "age [18-65]", "IQR [2, 7]"]) {
+    check(markDanglingAnchors(prose, 3) === prose && markDanglingAnchors(prose, 8) === prose, `r2 anchors: ${prose} untouched`);
+    check(anchorsToCitekeys(prose, ["a", "b", "c"]) === prose, `r2 anchors: ${prose} not saved as citations`);
+    check(historyAnchors(prose, ["a", "b", "c"]) === prose, `r2 anchors: ${prose} not rewritten in history`);
+  }
+  check(markDanglingAnchors("see [1-3] and [4]", 5) === "see [1-3] and [4]", "r2 anchors: [1-3] with 5 sources stays valid");
+  check(anchorsToCitekeys("see [1-3]", ["a", "b", "c", "d", "e"]) === "see [@a; @b; @c]", "r2 anchors: [1-3] with 5 sources expands");
+  check(markDanglingAnchors("x [9] y [0]", 3) === "x [?] y [?]", "r2 anchors: plain [n] out of range is [?]");
+  // bounded: a huge bracketed integer neither loops nor expands
+  check(citedNumbers("a [99999999999999999999] b [1-99999999999999999999]", 5).size === 0, "r2 citedNumbers: huge integers are ignored, no loop");
+  check([...citedNumbers("a [1, 2]\n```\n[3]\n```\n`[4]` [5]", 5)].join() === "1,2,5", "r2 citedNumbers: code skipped, same rules as the marker");
+  check(citedNumbers("[0-10] [18-65]", 3).size === 0, "r2 citedNumbers: prose ranges cite nothing");
+
+  // citeTrigger: a literal or code `[` is not an open cluster
+  check(citeTrigger("see `a[0` and @k")?.wrap === true, "r2 citeTrigger: [ inside inline code is ignored");
+  check(citeTrigger("x [note; y and @k")?.wrap === true, "r2 citeTrigger: a stray [ with prose ; is not a cluster");
+  check(citeTrigger("[see @a; @k")?.wrap === false && citeTrigger("[@a, p. 3; -@k")?.wrap === false, "r2 citeTrigger: real open clusters still insert bare");
+  check(citeTrigger("[@k")?.bracket === true && citeTrigger("[[x]] @k")?.wrap === true, "r2 citeTrigger: bare [ absorbed; closed brackets ignored");
+
+  // compile: an empty bibliography is not a style failure
+  const getNone = () => null as never;
+  const allMissing = await renderCompiledManuscript({
+    content: "X [@nope].\n", styleId: "apa", citeStyle: "apa" as never, getItem: getNone,
+    renderStyle: async () => ({ inText: {}, bibliography: [] }),
+  });
+  check(allMissing.fallback === false && allMissing.missing.length === 1, "r2 compile: all keys missing is not 'style unavailable'");
+  const threw = await renderCompiledManuscript({
+    content: "X [@nope].\n", styleId: "apa", citeStyle: "apa" as never, getItem: getNone,
+    renderStyle: async () => { throw new Error("bad style"); },
+  });
+  check(threw.fallback === true, "r2 compile: a throwing style still reports the fallback");
+
+  // export / compile: refresh in place only while the file is what the plugin last wrote
+  const taken = new Set(["library.bib"]);
+  const ex = (p: string) => taken.has(p);
+  const h1 = textHash("v1");
+  check(keepExistingTarget("library.bib", () => false, null, undefined).path === "library.bib", "r2 export: free path is used");
+  check(JSON.stringify(keepExistingTarget("library.bib", ex, h1, h1)) === '{"path":"library.bib","overwrite":true}', "r2 export: unedited plugin-owned file is refreshed in place");
+  check(JSON.stringify(keepExistingTarget("library.bib", ex, textHash("v1 edited"), h1)) === '{"path":"library (2).bib","overwrite":false}', "r2 export: edited file is kept, numbered copy");
+  check(keepExistingTarget("library.bib", ex, h1, undefined).path === "library (2).bib", "r2 export: file the plugin never wrote is kept");
+  check(textHash("a") !== textHash("b") && textHash("a") === textHash("a"), "r2 export: textHash is stable and content-sensitive");
+}
 
 console.log(`unit: all ${passed} assertions passed`);
 }

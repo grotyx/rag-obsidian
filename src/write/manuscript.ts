@@ -73,6 +73,7 @@ export async function renderCompiledManuscript(input: CompileInput): Promise<Com
   const missing = keys.filter((key) => !input.getItem(key));
   let body = input.content;
   let references = "";
+  let fallback = false; // the style renderer threw (an empty bibliography alone is not a failure)
   const replace = (text: string, render: (key: string) => string | null): string =>
     replaceCitations(text, (cluster) => resolveCluster(cluster, render)?.join("; ") ?? null);
 
@@ -102,9 +103,9 @@ export async function renderCompiledManuscript(input: CompileInput): Promise<Com
       references = rendered.bibliography.join("\n\n");
     } catch {
       // A style failure uses the same lightweight fallback as the Obsidian command.
+      fallback = true;
     }
   }
-  const fallback = !references && !!input.styleId;
   if (!references) {
     body = replace(input.content, (key) => {
       const item = input.getItem(key);

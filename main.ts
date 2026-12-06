@@ -64,7 +64,7 @@ import { McpVault } from "./src/mcp/vault";
 import { McpService, mcpToolsFor } from "./src/mcp/service";
 import { assertVaultPath, McpHttpServer, McpServerStatus } from "./src/mcp/http";
 import { str, rec, text } from "./src/util/json";
-import { numberedPath, safeFileName } from "./src/util/sanitize";
+import { keepExistingTarget, safeFileName, textHash } from "./src/util/sanitize";
 import { compileMcpManuscript } from "./src/write/manuscript";
 
 const LEGACY_PLUGIN_ID = "rag-obsidian";
@@ -967,11 +967,24 @@ export default class ScholarRagPlugin extends Plugin {
   }
 
   /** Write `content` to `rawPath` and open it. A regenerated report overwrites its earlier run;
-   *  `keepExisting` (compiled manuscript, library export) writes `name (2).ext` instead, so a
+   *  `keepExisting` (compiled manuscript, library export) refreshes the file in place only while
+   *  it still holds exactly what this plugin last wrote there, else writes `name (2).ext`, so a
    *  hand-edited file is never lost. Returns the path written. */
   async writeAndOpen(rawPath: string, content: string, opts: { keepExisting?: boolean } = {}): Promise<string> {
     let path = normalizePath(safeFileName(rawPath)); // basenames come from citekeys / titles
-    if (opts.keepExisting) path = numberedPath(path, (p) => !!this.app.vault.getAbstractFileByPath(p));
+    if (opts.keepExisting) {
+      const there = this.app.vault.getAbstractFileByPath(path);
+      const current = there instanceof TFile ? textHash(await this.app.vault.read(there)) : null;
+      const target = keepExistingTarget(
+        path,
+        (p) => !!this.app.vault.getAbstractFileByPath(p),
+        current,
+        this.settings.exportHashes[path]
+      );
+      if (target.overwrite) new Notice(`Updated ${path}`);
+      else if (there) new Notice(`Saved ${target.path} (existing file was edited, kept it)`);
+      path = target.path;
+    }
     const existing = this.app.vault.getAbstractFileByPath(path);
     let file: TFile;
     if (existing instanceof TFile) {
@@ -979,6 +992,15 @@ export default class ScholarRagPlugin extends Plugin {
       file = existing;
     } else {
       file = await this.app.vault.create(path, content);
+    }
+    if (opts.keepExisting) {
+      // Fresh object every time: the default settings' `{}` is shared and must never be mutated.
+      const next = { ...this.settings.exportHashes };
+      delete next[path];
+      next[path] = textHash(content);
+      for (const old of Object.keys(next).slice(0, -50)) delete next[old];
+      this.settings.exportHashes = next;
+      await this.saveSettings();
     }
     await this.app.workspace.getLeaf(true).openFile(file);
     return path;

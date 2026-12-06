@@ -215,17 +215,38 @@ export const YEAR_BRACKET_MIN = 1000;
 export const ANCHOR_BRACKET = /\[\d+(?:\s*[,–-]\s*\d+)*\]/g;
 
 /** The source numbers one anchor bracket names (`[1, 3]` → 1, 3; `[1–3]` → 1, 2, 3), or null
- *  when it is not an anchor: year-sized numbers (`[2020]`, `[2019–2021]`) or a backwards range. */
-export function anchorNumbers(bracket: string): number[] | null {
+ *  when it is not an anchor: every number must lie in 1..`count` (the number of sources), so
+ *  prose like `[0-10]`, `[18-65]`, `[2, 7]`, years and backwards ranges are left alone, and a
+ *  range can never expand past `count` entries. */
+export function anchorNumbers(bracket: string, count = YEAR_BRACKET_MIN - 1): number[] | null {
   const out: number[] = [];
   for (const part of bracket.slice(1, -1).split(",")) {
     const m = part.trim().match(/^(\d+)(?:\s*[–-]\s*(\d+))?$/);
     if (!m) return null;
     const lo = parseInt(m[1], 10);
     const hi = m[2] ? parseInt(m[2], 10) : lo;
-    if (hi < lo || hi >= YEAR_BRACKET_MIN) return null;
+    if (hi < lo || lo < 1 || hi > count || hi >= YEAR_BRACKET_MIN) return null;
     for (let n = lo; n <= hi; n++) out.push(n);
   }
+  return out;
+}
+
+/** Plain `[n]` with a source-sized (non-year) n, else null: the only shape an out-of-range
+ *  anchor is reported for (`[?]`) — a list or range outside 1..count is prose. */
+function singleAnchor(bracket: string): number | null {
+  const m = bracket.match(/^\[(\d+)\]$/);
+  const n = m ? parseInt(m[1], 10) : NaN;
+  return n < YEAR_BRACKET_MIN ? n : null;
+}
+
+/** Every source number cited in `text` (`[3]`, `[1, 2]`, `[2-4]`, in range 1..`count`, outside
+ *  code) — the same rules as `markDanglingAnchors` and `anchorsToCitekeys`. */
+export function citedNumbers(text: string, count: number): Set<number> {
+  const out = new Set<number>();
+  replaceOutsideCode(text, new RegExp(ANCHOR_BRACKET.source, "g"), (m) => {
+    for (const n of anchorNumbers(m[0], count) ?? []) out.add(n);
+    return null;
+  });
   return out;
 }
 
@@ -236,7 +257,7 @@ export function anchorNumbers(bracket: string): number[] | null {
  *  rule as `resolveCluster`), and anchors inside code are skipped, like `replaceCitations`. */
 export function anchorsToCitekeys(text: string, citekeys: string[]): string {
   return replaceOutsideCode(text, new RegExp(`(?:${ANCHOR_BRACKET.source})+`, "g"), (m) => {
-    const nums = (m[0].match(new RegExp(ANCHOR_BRACKET.source, "g")) ?? []).map(anchorNumbers);
+    const nums = (m[0].match(new RegExp(ANCHOR_BRACKET.source, "g")) ?? []).map((b) => anchorNumbers(b, citekeys.length));
     if (nums.some((n) => !n)) return null;
     const keys = resolveCluster((nums.flat() as number[]).map(String), (d) => citekeys[Number(d) - 1] ?? null);
     return keys ? `[${keys.map((k) => `@${k}`).join("; ")}]` : null;
@@ -244,27 +265,25 @@ export function anchorsToCitekeys(text: string, citekeys: string[]): string {
 }
 
 /** An earlier assistant turn's anchors made stable for the next prompt: each `[n]`, `[1, 3]`,
- *  `[1–3]` becomes a `[@citekey; …]` label from that turn's source order; numbers it cannot
- *  resolve (or any anchor, when the turn has no source order) are stripped so they cannot collide
- *  with the current numbering. Year-like brackets stay. */
+ *  `[1–3]` becomes a `[@citekey; …]` label from that turn's source order; a plain `[n]` it cannot
+ *  resolve (or any, when the turn has no source order) is stripped so it cannot collide with the
+ *  current numbering. Year-like brackets and lists/ranges outside the turn's sources stay. */
 export function historyAnchors(content: string, turnSources?: string[]): string {
   return replaceOutsideCode(content, new RegExp(ANCHOR_BRACKET.source, "g"), (m) => {
-    const nums = anchorNumbers(m[0]);
-    if (!nums) return null;
+    const nums = anchorNumbers(m[0], turnSources?.length ?? 0);
+    if (!nums) return singleAnchor(m[0]) === null ? null : "";
     const keys = nums.map((n) => turnSources?.[n - 1]).filter((k): k is string => !!k);
     return keys.length ? `[${keys.map((k) => `@${k}`).join("; ")}]` : "";
   });
 }
 
-/** Mark anchors that point past the source list: every number outside 1..`count` becomes a
- *  visible `[?]` (the valid ones of `[1, 9]` stay as `[1]`), so a wrong citation is seen
- *  instead of silently vanishing. Year-sized brackets and code are left alone. */
+/** Mark a plain `[n]` that points past the source list (n outside 1..`count`) as a visible
+ *  `[?]`, so a wrong citation is seen instead of silently vanishing. Lists and ranges that are
+ *  not wholly inside 1..count, year-sized brackets and code are left exactly as written. */
 export function markDanglingAnchors(text: string, count: number): string {
-  return replaceOutsideCode(text, new RegExp(ANCHOR_BRACKET.source, "g"), (m) => {
-    const nums = anchorNumbers(m[0]);
-    if (!nums || nums.every((n) => n >= 1 && n <= count)) return null;
-    return nums.map((n) => (n >= 1 && n <= count ? `[${n}]` : "[?]")).join("");
-  });
+  return replaceOutsideCode(text, new RegExp(ANCHOR_BRACKET.source, "g"), (m) =>
+    anchorNumbers(m[0], count) || singleAnchor(m[0]) === null ? null : "[?]"
+  );
 }
 
 /** What the `@` autocomplete should do with the text before the cursor, or null when no
@@ -280,8 +299,13 @@ export function citeTrigger(
   if (!m) return null;
   const at = m.index! + m[1].length;
   const bracket = m[1] === "[";
-  const head = before.slice(0, at);
-  const open = head.lastIndexOf("[") > head.lastIndexOf("]");
+  // Blank out inline code so a `[` inside a code span is not an open cluster, then require the
+  // text after the open `[` to look like a cluster so far: `item; item; prefix` where an item
+  // holds one `@` and the prefix none (a stray `[…` with `;` or another bracket in it is prose).
+  let head = before.slice(0, at);
+  for (const [a, b] of codeRanges(head)) head = head.slice(0, a) + " ".repeat(b - a) + head.slice(b);
+  const lb = head.lastIndexOf("[");
+  const open = lb > head.lastIndexOf("]") && /^(?:[^@;[\]]*@[^@;[\]]*;\s*)*[^@;[\]]*$/.test(head.slice(lb + 1));
   return { query: m[3], at, wrap: bracket || !open, bracket, suppress: m[2] === "-" };
 }
 

@@ -37,6 +37,27 @@ export function numberedPath(path: string, exists: (p: string) => boolean): stri
   for (let n = 2; ; n++) if (!exists(`${stem} (${n})${ext}`)) return `${stem} (${n})${ext}`;
 }
 
+/** FNV-1a of a string, hex: "is this the content we last wrote" for plugin-owned exports. */
+export function textHash(s: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193) >>> 0;
+  return h.toString(16);
+}
+
+/** Where a `keepExisting` write goes: `path` itself when it is free, or when the file there is
+ *  exactly what the plugin last wrote (`currentHash === lastHash`: plugin-owned and unedited, so
+ *  refresh it in place); otherwise a numbered copy, leaving the edited file alone. */
+export function keepExistingTarget(
+  path: string,
+  exists: (p: string) => boolean,
+  currentHash: string | null,
+  lastHash: string | undefined
+): { path: string; overwrite: boolean } {
+  if (!exists(path)) return { path, overwrite: false };
+  if (currentHash !== null && currentHash === lastHash) return { path, overwrite: true };
+  return { path: numberedPath(path, exists), overwrite: false };
+}
+
 /** `<folder>/<date> <question>.md` for "Save as note": the question is one file-name component,
  *  so "L4/5 stenosis?" stays in `folder` instead of becoming `folder/<date> L4/5 stenosis-.md`. */
 export function chatNotePath(folder: string, date: string, question: string): string {

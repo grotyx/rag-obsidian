@@ -69,6 +69,8 @@ export interface ScholarRagSettings {
   // Phase 4 — citation graph
   openalexMailto: string;
   watches: Watch[];
+  /** path -> hash of what "Compile manuscript" / "Export library" last wrote there (≤50). */
+  exportHashes: Record<string, string>;
 
   // Phase 5 — writing
   renderCitations: boolean;
@@ -128,6 +130,7 @@ export const DEFAULT_SETTINGS: ScholarRagSettings = {
 
   openalexMailto: "",
   watches: [],
+  exportHashes: {},
 
   renderCitations: true,
   pandocPath: "",

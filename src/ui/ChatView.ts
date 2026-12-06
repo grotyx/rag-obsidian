@@ -1,8 +1,7 @@
-import { citedNumbers } from "../util/anchors";
 import { ItemView, WorkspaceLeaf, Notice, MarkdownRenderer, normalizePath } from "obsidian";
 import type ScholarRagPlugin from "../../main";
 import { RagChat, RagAnswer, AnswerSource, ChatTurn } from "../chat/rag";
-import { anchorsToCitekeys } from "../cite/bibliography";
+import { anchorsToCitekeys, citedNumbers } from "../cite/bibliography";
 import { describeFilters } from "../index/store";
 import { suffixedPath } from "../data/searchLog";
 import { FilterRow } from "./FilterRow";
@@ -205,14 +204,14 @@ export class ChatView extends ItemView {
       await this.saveHistory();
     } catch (e) {
       thinking.remove();
+      if (epoch !== this.epoch) return;
+      if (!this.inputEl.value) this.inputEl.value = query; // keep the question so a retry is one click
       if (!this.plugin.indexManager.ready) {
         this.notReadyBubble();
         return;
       }
-      if (epoch !== this.epoch) return;
       const msg = e instanceof Error ? e.message : String(e);
       this.bubble("system", `⚠ ${msg}`);
-      if (!this.inputEl.value) this.inputEl.value = query; // keep the question so a retry is one click
     } finally {
       this.pending = false;
       this.sendBtn.disabled = false;
@@ -251,7 +250,7 @@ export class ChatView extends ItemView {
         cls: "srag-sources-head",
         text: filterSummary ? `Sources (${filterSummary})` : "Sources",
       });
-      const cited = citedNumbers(ans.text);
+      const cited = citedNumbers(ans.text, ans.sources.length);
       const used = ans.sources.filter((s) => cited.has(s.n));
       // Sources the answer cites come first; the rest are marked as retrieved only. Nothing cited
       // (no [n] in the text): list them all as before.
