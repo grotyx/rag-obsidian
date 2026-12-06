@@ -4,15 +4,20 @@ import { CSLItem } from "../types";
 import { fetchPubmedRecord, fetchPmcFullText, PMC_FAILED_LABEL } from "../ingest/pubmedSearch";
 import { summarizeSource } from "../ingest/summarize";
 import { summaryBlock } from "../data/reference";
-import { replaceSummaryBlock } from "../cite/bibliography";
+import { extractSummaryBlock, replaceSummaryBlock } from "../cite/bibliography";
+import { joinNote, splitNote } from "../data/merge";
 import { LLMClient } from "../llm/client";
 import { stashedText } from "../ingest/pdfStash";
 import { startBatch } from "../ui/progress";
 import { confirmModal } from "../ui/ConfirmModal";
 
+/** `rewriteSummary` result: the note's summary was changed while the model worked, nothing written. */
+const EDITED = "edited";
+
 /** Re-summarize one note in place. Source preference: the note's own stashed PDF text, else PMC
  *  full text when the PubMed record has one, else the abstract; then swap the existing summary
- *  block for the new one. Returns the `summary_source` tag, or null when there is nothing to summarize. */
+ *  block for the new one. Returns the `summary_source` tag, null when there is nothing to summarize, or
+ *  `EDITED` when the summary block changed during the model call (the user's edit wins). */
 async function rewriteSummary(
   plugin: ScholarRagPlugin,
   llm: LLMClient,
@@ -21,7 +26,9 @@ async function rewriteSummary(
 ): Promise<string | null> {
   const apiKey = plugin.settings.pubmedApiKey;
   const email = plugin.settings.openalexMailto;
-  const stash = stashedText(await plugin.app.vault.read(file));
+  const before = await plugin.app.vault.read(file);
+  const stash = stashedText(before);
+  const summaryBefore = extractSummaryBlock(before);
   let src: string;
   let label: string;
   let tag: string;
@@ -55,13 +62,21 @@ async function rewriteSummary(
   }
   const summary = await summarizeSource(llm, item, src, label, plugin.settings.summaryLanguage);
   const model = plugin.settings.llmModel;
-  // Frontmatter first: processFrontMatter rewrites the file from its own copy, so a body
-  // written before it is silently dropped.
-  await plugin.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
-    fm.summary_source = tag;
-    fm.summary_model = model;
+  // One write: the body and the labels land together, so a failed write cannot leave summary_model
+  // naming a summary that is not there. Checked against the note as it is now.
+  let changed = false;
+  await plugin.app.vault.process(file, (c) => {
+    const note = splitNote(c);
+    if (!note) throw new Error("the frontmatter does not parse");
+    if (extractSummaryBlock(c) !== summaryBefore) {
+      changed = true;
+      return c;
+    }
+    note.fm.summary_source = tag;
+    note.fm.summary_model = model;
+    return joinNote(note.fm, replaceSummaryBlock(note.body, summaryBlock(summary)));
   });
-  await plugin.app.vault.process(file, (c) => replaceSummaryBlock(c, summaryBlock(summary)));
+  if (changed) return EDITED;
   return tag;
 }
 
@@ -81,6 +96,7 @@ export async function resummarizeActive(plugin: ScholarRagPlugin): Promise<void>
   try {
     const tag = await rewriteSummary(plugin, new LLMClient(plugin.settings), r.file, item);
     if (!tag) new Notice("Nothing to summarize (needs a PMID, an `abstract` field or extracted PDF text)");
+    else if (tag === EDITED) new Notice("The summary changed while the model worked, so it was left as it is");
     else new Notice(`Re-summarized with ${plugin.settings.llmModel} (${sourceName(tag)})`);
   } catch (e) {
     new Notice(`Re-summarize failed: ${e instanceof Error ? e.message : e}`);
@@ -164,6 +180,7 @@ export async function resummarizeOutdated(plugin: ScholarRagPlugin): Promise<voi
   if (!batch) return;
   let done = 0;
   let skipped = 0;
+  let kept = 0; // summary edited while the model worked: left alone
   let failed = 0;
   let outcome = "Re-summarize failed (see console)";
   try {
@@ -173,18 +190,21 @@ export async function resummarizeOutdated(plugin: ScholarRagPlugin): Promise<voi
     for (const e of todo) {
       if (batch.signal.aborted) break;
       try {
-        if (await rewriteSummary(plugin, llm, e.file, e.item)) done++;
+        const r = await rewriteSummary(plugin, llm, e.file, e.item);
+        if (r === EDITED) kept++;
+        else if (r) done++;
         else skipped++;
       } catch (err) {
         failed++;
         console.error("[Refwright] re-summarize failed", e.citekey, err);
       }
-      batch.tick(done + skipped + failed, failed);
+      batch.tick(done + skipped + kept + failed, failed);
     }
-    const notStarted = todo.length - done - skipped - failed;
+    const notStarted = todo.length - done - skipped - kept - failed;
     outcome =
       `Re-summarized ${done} with ${model}` +
       (skipped ? ` · skipped ${skipped} (no source text)` : "") +
+      (kept ? ` · kept ${kept} summaries edited meanwhile` : "") +
       (failed ? ` · failed ${failed} (see console)` : "") +
       (notStarted ? ` · cancelled, ${notStarted} not started` : "");
   } finally {

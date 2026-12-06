@@ -23,7 +23,7 @@ import "./dom-shim"; // globalThis.DOMParser for fetchPubmedRecord's XML path
 import { cleanDoi, detectId, splitName, parsePubDate, esummaryToItem, extractAbstractXml, fetchMetadata } from "../src/ingest/metadata";
 import { ncbiGapMs, ncbiGate, resetNcbiGate } from "../src/ingest/ncbi";
 import { findIdentifier, titleInHead, isPdfMagic, extractPdfHighlights, extractPdfText, extractPdfPages, setPdfjsLoader } from "../src/ingest/pdf";
-import { hasStashedText, appendStash, resolvePdfLink, stashedText, STASH_MARKER, STASH_MAX_CHARS } from "../src/ingest/pdfStash";
+import { hasStashedText, appendStash, resolvePdfLink, stashedText, stashRange, STASH_MARKER, STASH_MAX_CHARS } from "../src/ingest/pdfStash";
 import { buildSysPrompt, parseSections, parseMeshList } from "../src/ingest/summarize";
 import { buildTags, MIN_TAGS, fetchPubmedRecord, fetchPmcFullText, tablesToText, esearchUrl, markInLibrary, parseYear } from "../src/ingest/pubmedSearch";
 import { findOpenAccess } from "../src/ingest/unpaywall";
@@ -42,7 +42,7 @@ import { backfillCitationCounts, renameTag } from "../src/commands/library";
 import { mergeDuplicateGroups } from "../src/commands/merge";
 import { replaceHighlights, highlightBlock, findOpenAccessForActive } from "../src/commands/openaccess";
 import { updateBibliography } from "../src/commands/writing";
-import { isStaleSummary, staleModelGroups } from "../src/commands/summaries";
+import { isStaleSummary, resummarizeActive, staleModelGroups } from "../src/commands/summaries";
 import { TFile, Notice, parseYaml } from "obsidian";
 import {
   buildCliArgs,
@@ -65,7 +65,7 @@ import { IndexManager } from "../src/index/manager";
 import { pandocCandidates, pandocPrepare } from "../src/write/pandoc";
 import { stripFrontmatter, chunkReference, yearFromIssued, chunkHash } from "../src/index/chunker";
 import { parseFindings, findingText, isRestated, Finding, normalizeQuote, quoteInSource, saveFindings, parseFindingInput, setFindingFields } from "../src/data/findings";
-import { locateQuote, normalizePages, pageLink } from "../src/data/verify";
+import { checkQuote, locateQuote, normalizePages, normalizeText, pageLink } from "../src/data/verify";
 import { evidenceCsv, collectEvidenceRows } from "../src/commands/evidenceExport";
 import { referenceProblems, refcheckReport, problemSeverity, PROBLEM_UNCHECKED, PROBLEM_THIN, PROBLEM_PREPRINT } from "../src/write/refcheck";
 import { parseStyleIndex } from "../src/cite/styleIndex";
@@ -140,7 +140,7 @@ import { prismaCounts, prismaMarkdown, PrismaRecord, toPrismaRecord } from "../s
 import { aggregateSnowball, pickSnowballCandidates, snowballMarkdown, SnowballRecord, SnowballWork } from "../src/data/snowball";
 import { sanitizeModelMarkdown, safeFileName, chatNotePath } from "../src/util/sanitize";
 import { FilterRow } from "../src/ui/FilterRow";
-import { backfillSummaries, hasSummaryHeading } from "../src/commands/backfill";
+import { backfillSummaries, hasStashHeading, hasSummaryHeading } from "../src/commands/backfill";
 import { MIN_TAGS } from "../src/ingest/pubmedSearch";
 import type { CSLItem, Watch } from "../src/types";
 import { captureId, uniquePath } from "../src/util/capture";
@@ -3501,7 +3501,7 @@ check(
     };
     const userBlock = "\n## Summary\n\n**Results**\nsurgeon reviewed\n";
     const a = await run(() => undefined);
-    check(a.content.includes("model text") && a.fm.summary_source === "pubmed-abstract", "backfill: untouched note gets the model summary and provenance");
+    check(a.content.includes("model text") && a.fm.summary_source === "stored-abstract", "backfill: untouched note gets the model summary and provenance");
     const b = await run((s) => { s.content += userBlock; s.fm.summary_source = "manual"; });
     check(b.content.includes("surgeon reviewed") && !b.content.includes("model text") && b.fm.summary_source === "manual", "backfill: provenance saved meanwhile -> the saved summary stays");
     const c = await run((s) => { s.content += userBlock; });
@@ -3509,7 +3509,7 @@ check(
     // Astra B4: summary_source written, text never landed (interrupted between the two writes) -> picked up again
     const broken = { summary_source: "pubmed-abstract", summary_model: "old-model" };
     const d = await run(() => undefined, { fm: broken });
-    check(d.content.includes("model text") && d.fm.summary_source === "pubmed-abstract" && d.fm.summary_model !== "old-model", `backfill: summary_source but no summary block -> summarized again (${JSON.stringify(d.fm)})`);
+    check(d.content.includes("model text") && d.fm.summary_source === "stored-abstract" && d.fm.summary_model !== "old-model", `backfill: summary_source but no summary block -> summarized again (${JSON.stringify(d.fm)})`);
     const e = await run(() => undefined, { fm: broken, body: "\n## Summary\n\n**Results**\nalready here\n" });
     check(e.content.includes("already here") && !e.content.includes("model text") && e.fm.summary_model === "old-model", "backfill: summary_source and a summary block -> left alone");
     const f = await run((x) => { x.content += userBlock; }, { fm: broken });
@@ -4239,9 +4239,9 @@ check(
 
 // ---- findings fixes ----
 {
-  check(quoteInSource("Fusion  was “96%” – high", 'x. fusion was "96%" - HIGH.\nnext'), "quoteInSource: whitespace, curly quotes, dashes and case are folded");
+  check(quoteInSource("Fusion  was “96%” – high", 'x. Fusion was "96%" - high.\nnext'), "quoteInSource: whitespace, curly quotes and dashes are folded");
   check(!quoteInSource("fusion was 97%", "fusion was 96%") && !quoteInSource("", "abc"), "quoteInSource: a different number or an empty quote fails");
-  check(normalizeQuote(" A −B ") === "a -b", "normalizeQuote: nbsp and minus sign");
+  check(normalizeQuote(" A −B ") === "A -B", "normalizeQuote: nbsp and minus sign, case kept");
   const f1: Finding = { kind: "comparative", outcome: "ODI", intervention: "A", ci: "[0.5, 0.9]", p: "0.02", quote: "ODI improved (p = 0.02)." };
   const f2: Finding = { kind: "prognostic", outcome: "reop", predictor: "age", quote: "Older patients had more reoperation." };
   const NOTE = "---\ncitekey: k\n---\n\n## Summary\n\ns\n\n## Notes\n\nn\n";
@@ -4832,6 +4832,95 @@ check(
     void disk;
   }
 }
+
+  // ── 0.11.8 evidence ──
+  {
+    // Astra #5: the stash ends at the next `## ` heading; one reader for everyone.
+    const withTail = `# T\n\n${STASH_MARKER}\n\nPaper text one.\nPaper text two.\n\n## Reviewer notes\n\nMy own hunch.\n`;
+    check(stashedText(withTail) === "Paper text one.\nPaper text two.", "stashedText: stops at the next ## heading (a user section below is not article text)");
+    check(stashedText(`${STASH_MARKER}\n\n### Methods\n\nbody`) === "### Methods\n\nbody", "stashedText: a ### heading inside the text does not end it");
+    const rg = stashRange(withTail)!;
+    check(withTail.slice(rg[1]).startsWith("## Reviewer notes") && withTail.slice(rg[0]).startsWith(STASH_MARKER) && stashRange("none") === null, "stashRange: marker through the line before the next ## heading");
+
+    // Astra #7 + Carbon 1.11: case and meaning-bearing characters count in the acceptance check.
+    check(!quoteInSource("5 mM NaCl", "We used 5 mm NaCl.") && quoteInSource("5 mM NaCl", "We used 5 mM  NaCl."), "quoteInSource: 5 mM is not 5 mm");
+    check(!quoteInSource("10-3 M", "a 10⁻³ M solution") && !quoteInSource("1 m2", "area 1 m² here"), "quoteInSource: superscripts are not folded into plain digits");
+    check(quoteInSource("randomized trial", "a ran­domized trial") && normalizeQuote("a­b") === "ab", "normalizeQuote: a soft hyphen is removed, not turned into -");
+    check(quoteInSource("10 µm", "10 μm") && quoteInSource("inﬁnite", "infinite") && quoteInSource("-3", "−3"), "quoteInSource: micro sign, ligature and minus sign are folded");
+
+    // Carbon 1.11: page location survives line-break hyphenation and soft hyphens.
+    const hp = normalizePages(["Intro. The ran-\ndomized trial of long-\nterm outcomes.", "Page two with ran­dom­ized text."]);
+    check(locateQuote("randomized trial of long-term outcomes", hp) === 1, "locateQuote: line-break hyphenation, with and without a real hyphen");
+    check(locateQuote("with randomized text", hp) === 2, "locateQuote: soft hyphens in the page text");
+    check(normalizeText("A  b-c") === "abc", "normalizeText: no whitespace or hyphens left");
+    // Carbon 1.11 part 2: a PDF whose page is not found still counts when the stash has the quote.
+    const inStash = checkQuote("Paper text two.", hp, normalizeText("Paper text one. Paper text two."));
+    check(inStash.found && inStash.page === null, "checkQuote: not on any PDF page but in the stashed text -> found, page not located");
+    check(!checkQuote("Never printed.", hp, normalizeText("Paper text")).found && checkQuote("randomized trial", hp, "").page === 1, "checkQuote: absent everywhere is not found; a page hit wins");
+
+    // Astra #9 / Carbon 1.6: `verified` is not client-writable; a replace keeps a repeated finding's stamp.
+    let threw = "";
+    try { parseFindingInput([{ kind: "prognostic", outcome: "o", quote: "q", verified: "2026-01-01" }]); } catch (e) { threw = String(e); }
+    check(/unknown field verified/.test(threw), "parseFindingInput: verified is rejected");
+    check(parseFindingInput([{ kind: "prognostic", outcome: "o", quote: "q", page: "4" }])[0].page === "4", "parseFindingInput: page is still accepted");
+    const base: Finding = { kind: "prognostic", outcome: "o", predictor: "age", quote: "Older patients had more reoperation." };
+    let nt = saveFindings("# T\n\n## Notes\n\nn\n", [base], false).text;
+    nt = setFindingFields(nt, base, { verified: "2026-12-01", page: "3" })!;
+    const rep = saveFindings(nt, [{ ...base, page: "9" }, { ...base, outcome: "other", quote: "Another." }], true).text;
+    const rf = parseFindings(rep);
+    check(rf.length === 2 && rf[0].verified === "2026-12-01" && rf[0].page === "3" && !rf[1].verified, `saveFindings replace: a repeated finding keeps verified + page, a new one has none (${JSON.stringify(rf.map((f) => [f.verified, f.page]))})`);
+    const app = saveFindings(nt, [base], false);
+    check(app.added === 0 && parseFindings(app.text)[0].verified === "2026-12-01", "saveFindings append: an identical finding leaves the stamp alone");
+
+    // Carbon 1.7: "Summarize and tag" reads the stashed PDF text of a note with no abstract and no PMID.
+    check(hasStashHeading([{ level: 2, heading: "Full text (extracted)" }]) && !hasStashHeading([{ level: 3, heading: "Full text (extracted)" }]) && !hasStashHeading(undefined), "hasStashHeading: level-2 stash heading only");
+    const runLlm = async (opts: { content: string; fm: Record<string, unknown>; meddle?: (s: { content: string }) => void; resummarize?: boolean }) => {
+      const file = new TFile("References/p.md");
+      const s = { content: opts.content, fm: { ...opts.fm } };
+      const origFetch = globalThis.fetch;
+      let release!: (r: Response) => void;
+      let called = false;
+      let sent = "";
+      globalThis.fetch = ((_u: unknown, init?: { body?: string }) => { called = true; sent = String(init?.body ?? ""); return new Promise<Response>((res) => (release = res)); }) as never;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const mkSpan = (): any => ({ createSpan: () => mkSpan(), setAttr() {}, setText() {}, remove() {} });
+      const parse = (c: string) => { const m = c.match(/^---\n([\s\S]*?)\n---\n/); return m ? (parseYaml(m[1]) as Record<string, unknown>) : {}; };
+      const plugin = {
+        settings: { ...DEFAULT_SETTINGS, llmProvider: "openai", openaiApiKey: "k" },
+        addStatusBarItem: () => mkSpan(),
+        activeRef: () => ({ file, fm: s.fm }),
+        library: { getItem: () => ({ ...s.fm }), entries: () => [{ citekey: "p2024", item: { ...s.fm }, file, year: "", authors: "", title: "T" }] },
+        app: {
+          metadataCache: { getFileCache: () => ({ headings: [...s.content.matchAll(/^(#+)[ \t]+(.*)$/gm)].map((m) => ({ level: m[1].length, heading: m[2] })) }) },
+          vault: {
+            read: async () => s.content, cachedRead: async () => s.content,
+            process: async (_f: TFile, fn: (c: string) => string) => { s.content = fn(s.content); },
+          },
+          fileManager: { processFrontMatter: async (_f: TFile, fn: (m: Record<string, unknown>) => void) => fn(s.fm) },
+        },
+      };
+      const done = opts.resummarize ? resummarizeActive(plugin as never) : backfillSummaries(plugin as never);
+      for (let i = 0; i < 50 && !called; i++) await new Promise((r) => setTimeout(r, 5));
+      opts.meddle?.(s);
+      release?.(new Response(JSON.stringify({ choices: [{ message: { content: "=== BACKGROUND ===\nmodel text\n=== RESULTS ===\nmodel results\n=== KR ===\nkr" } }] }), { status: 200 }));
+      await done;
+      globalThis.fetch = origFetch;
+      return { ...s, sent, header: parse(s.content) };
+    };
+    const tags = Array.from({ length: MIN_TAGS }, (_, i) => `t${i}`);
+    const pdfNote = `---\ncitekey: p2024\n---\n\n# T\n\n## Notes\n\n${STASH_MARKER}\n\nStash sentinel sentence about outcomes.\n\n## Reviewer notes\n\nPrivate hunch sentinel.\n`;
+    const bf = await runLlm({ content: pdfNote, fm: { citekey: "p2024", title: "T", tags } });
+    check(bf.fm.summary_source === "pdf-fulltext" && bf.content.includes("model text"), `backfill: a PDF-imported note without abstract or PMID is summarized from its stash (${JSON.stringify(bf.fm)})`);
+    check(bf.sent.includes("Stash sentinel sentence") && !bf.sent.includes("Private hunch sentinel"), "backfill: the model sees the stash, not the user's section below it");
+
+    // Astra #16: re-summarize writes body and labels together, and never over a summary edited meanwhile.
+    const sumNote = `---\ncitekey: p2024\nsummary_source: pubmed-abstract\nsummary_model: old\n---\n\n# T\n\n## Summary\n\n**Results**\nold text\n\n## Notes\n\n${STASH_MARKER}\n\nStash sentinel sentence about outcomes.\n`;
+    const fm0 = { citekey: "p2024", title: "T", summary_source: "pubmed-abstract", summary_model: "old" };
+    const rs = await runLlm({ content: sumNote, fm: fm0, resummarize: true });
+    check(rs.content.includes("model text") && !rs.content.includes("old text") && rs.header.summary_source === "pdf-fulltext" && rs.header.summary_model === DEFAULT_SETTINGS.llmModel, `re-summarize: block and both labels land in the one write (${JSON.stringify(rs.header)})`);
+    const ed = await runLlm({ content: sumNote, fm: fm0, resummarize: true, meddle: (x) => { x.content = x.content.replace("old text", "surgeon edit"); } });
+    check(ed.content.includes("surgeon edit") && !ed.content.includes("model text") && ed.header.summary_model === "old", "re-summarize: a summary edited while the model worked is kept, labels untouched");
+  }
 
 console.log(`unit: all ${passed} assertions passed`);
 }

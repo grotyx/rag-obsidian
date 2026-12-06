@@ -7,6 +7,7 @@ import { summaryBlock } from "../data/reference";
 import { replaceSummaryBlock, extractSummaryBlock } from "../cite/bibliography";
 import { BackfillScope, inScope } from "../data/library";
 import { LLMClient } from "../llm/client";
+import { stashedText } from "../ingest/pdfStash";
 import { mapPool, poolWidth } from "../util/pool";
 import { startBatch } from "../ui/progress";
 
@@ -15,6 +16,12 @@ import { startBatch } from "../ui/progress";
  *  a note is never re-summarized on a guess. */
 export function hasSummaryHeading(headings: { heading: string; level: number }[] | undefined): boolean {
   return !headings || headings.some((h) => h.level === 2 && /^(Summary(\s*\([^)]*\))?|요약 \(KR\))$/.test(h.heading.trim()));
+}
+
+/** Does the note carry the `## Full text (extracted)` stash? Same cache read as `hasSummaryHeading`;
+ *  an unready cache counts as no (that note is simply not picked this run). */
+export function hasStashHeading(headings: { heading: string; level: number }[] | undefined): boolean {
+  return !!headings && headings.some((h) => h.level === 2 && h.heading.trim() === "Full text (extracted)");
 }
 
 /** Write the AI summary and MeSH tags into references that were added without them —
@@ -36,7 +43,8 @@ export async function backfillSummaries(
     .filter((e) => {
       // Nothing to work from: no PubMed record to read and no abstract to summarize. Selecting
       // these would re-run the same lookups on every invocation and change nothing.
-      const source = !!e.item.PMID || typeof e.item.abstract === "string";
+      // Extracted PDF text counts: a PDF-imported note often has neither.
+      const source = !!e.item.PMID || typeof e.item.abstract === "string" || hasStashHeading(plugin.app.metadataCache.getFileCache(e.file)?.headings);
       if (!source) return false;
       if (needsSummary(e)) return true;
       const n = Array.isArray(e.item.tags) ? e.item.tags.length : e.item.tags ? 1 : 0;
@@ -183,12 +191,19 @@ export async function backfillSummaries(
         let sourceTag = "";
         let summaryBefore: string | null = null;
         const healing = !!e.item.summary_source;
-        if (needsSummary(e) && abstract) {
-          summaryBefore = extractSummaryBlock(await plugin.app.vault.cachedRead(e.file));
+        const content = needsSummary(e) ? await plugin.app.vault.cachedRead(e.file) : "";
+        const stash = stashedText(content);
+        if (needsSummary(e) && (stash || abstract)) {
+          summaryBefore = extractSummaryBlock(content);
           let src = abstract;
-          let label = "PubMed abstract (not open access — full text not retrieved)";
-          sourceTag = "pubmed-abstract";
-          if (pmc) {
+          let label = pmid ? "PubMed abstract (not open access — full text not retrieved)" : "Stored abstract (full text not retrieved)";
+          sourceTag = pmid ? "pubmed-abstract" : "stored-abstract";
+          if (stash) {
+            // Same preference as re-summarize: the note's own extracted PDF text beats anything fetched.
+            src = stash;
+            label = "PDF full text (extracted) — summarized from the complete article body";
+            sourceTag = "pdf-fulltext";
+          } else if (pmc) {
             try {
               const full = await fetchPmcFullText(pmc, apiKey, email);
               if (full) {

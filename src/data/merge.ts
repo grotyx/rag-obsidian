@@ -1,7 +1,7 @@
 /** Pure logic for "Merge duplicate references": pick which note in a duplicate group survives,
  *  merge its frontmatter and body with the others, and never touch the vault or Obsidian API
  *  (kept obsidian-free so it's covered by test/unit.ts, like the rest of src/data). */
-import { hasStashedText, stashedText, STASH_MARKER } from "../ingest/pdfStash";
+import { hasStashedText, stashedText, stashRange, STASH_MARKER } from "../ingest/pdfStash";
 import { extractSummaryBlock, replaceSummaryBlock } from "../cite/bibliography";
 import { parseYaml, stringifyYaml } from "obsidian";
 import { addFindings, parseFindings } from "./findings";
@@ -166,7 +166,7 @@ export function mergeBodies(keeperBody: string, others: OtherBody[], summaryDono
   if (!hasKeeperStash) {
     for (const { body } of others) {
       if (hasStashedText(body)) {
-        movedStash = stripTrailingMergedBlocks(stashedText(body));
+        movedStash = stashedText(body);
         break;
       }
     }
@@ -214,13 +214,8 @@ export function joinNote(fm: Record<string, unknown>, body: string): string {
 function mergedFromSection(citekey: string, body: string): string {
   // The stash runs marker -> the next `## ` heading (an earlier merge's `## Merged from ...`,
   // `## Highlights`, or the user's own `## Reviewer notes` written below it), or EOF.
-  let content = body;
-  const at = body.indexOf(STASH_MARKER);
-  if (at >= 0) {
-    const after = body.slice(at + STASH_MARKER.length);
-    const m = after.search(/(^|\n)## /);
-    content = `${body.slice(0, at)}\n${m >= 0 ? after.slice(m).replace(/^\n/, "") : ""}`;
-  }
+  const range = stashRange(body);
+  const content = range ? `${body.slice(0, range[0])}\n${body.slice(range[1])}` : body;
   const heads = [...content.matchAll(/(^|\n)## ([^\n]*)/g)];
   const first = heads.length ? heads[0].index : content.length;
   const pre = content
@@ -254,15 +249,6 @@ function mergedFromSection(citekey: string, body: string): string {
   }
   for (const e of earlier) parts.push(...(parts.length ? [""] : []), e);
   return parts.length ? `${parts.join("\n")}\n` : "";
-}
-
-/** A moved-in stash is `marker → EOF` (cheap: `appendStash` always writes it last) — except
- *  sections trailing after it (an earlier merge's `## Merged from …`, `## Highlights`, the user's
- *  own `## Reviewer notes`) are not full text and must not ride along: `mergedFromSection`
- *  carries them separately. */
-function stripTrailingMergedBlocks(stash: string): string {
-  const idx = stash.search(/(^|\n)## /);
-  return idx < 0 ? stash : stash.slice(0, idx).replace(/\s*$/, "");
 }
 
 export interface MergeSourceNote {

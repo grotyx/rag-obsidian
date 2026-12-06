@@ -167,6 +167,12 @@ export function saveFindings(note: string, incoming: Finding[], replace: boolean
   const suffix = cut < 0 ? "" : note.slice(cut);
   const old = replace ? evidenceSection(prefix) : null;
   if (old) {
+    // A finding the replacement repeats keeps its human check (page + verified stamp).
+    const checked = new Map(parseFindings(old).filter((f) => f.verified).map((f) => [findingKey(f), f]));
+    incoming = incoming.map((f) => {
+      const was = checked.get(findingKey(f));
+      return was ? { ...f, page: was.page ?? f.page, verified: was.verified } : f;
+    });
     const at = prefix.indexOf(old);
     prefix = prefix.slice(0, at) + prefix.slice(at + old.length);
   }
@@ -174,19 +180,25 @@ export function saveFindings(note: string, incoming: Finding[], replace: boolean
   return { text: suffix ? `${r.text.replace(/\s*$/, "")}\n\n${suffix}` : r.text, added: r.added, total: parseFindings(r.text).length };
 }
 
-/** Comparison form for the verbatim-quote guard: curly quotes / dashes folded, whitespace collapsed, lower case. */
+/** Comparison form for the verbatim-quote guard (what MCP `save_reference_findings` accepts).
+ *  Folds only what a PDF/HTML text layer changes without changing the words: whitespace, curly
+ *  quotes, dash variants and the minus sign, ligatures (ﬁ → fi), the micro sign (µ → μ), and
+ *  drops soft hyphens / zero-width characters. Case is kept, and so are superscripts and
+ *  full-width forms (no NFKC): "5 mM" is not "5 mm", "10⁻³" is not "10-3". */
 export function normalizeQuote(s: string): string {
   return s
-    .normalize("NFKC")
+    .replace(/[\u00ad\u200b\ufeff]/g, "")
+    .normalize("NFC")
+    .replace(/[\ufb00-\ufb06]/g, (c) => c.normalize("NFKC"))
+    .replace(/\u00b5/g, "\u03bc")
     .replace(/[‘’‚‛′]/g, "'")
     .replace(/[“”„‟″]/g, '"')
-    .replace(/[‐-―−­]/g, "-")
+    .replace(/[\u2010-\u2015\u2212]/g, "-")
     .replace(/\s+/g, " ")
-    .trim()
-    .toLowerCase();
+    .trim();
 }
 
-/** True when `quote` occurs in `source` after `normalizeQuote` on both. */
+/** True when `quote` occurs in `source` after `normalizeQuote` on both (case-sensitive). */
 export function quoteInSource(quote: string, source: string): boolean {
   const q = normalizeQuote(quote);
   return q.length > 0 && normalizeQuote(source).includes(q);
@@ -197,7 +209,8 @@ export function quoteInSource(quote: string, source: string): boolean {
  *  or quote, or a value the parser would not read back unchanged. */
 export function parseFindingInput(raw: unknown): Finding[] {
   if (!Array.isArray(raw) || !raw.length) throw new Error("INVALID_ARGUMENT: findings must be a non-empty array");
-  const allowed = new Set<string>([...FINDING_KEYS, "quote"]);
+  // `verified` is the human's stamp ("Mark verified" in the Verify dialog); a client may not set it.
+  const allowed = new Set<string>([...FINDING_KEYS.filter((k) => k !== "verified"), "quote"]);
   return raw.map((r: unknown, i) => {
     const at = `findings[${i}]`;
     if (typeof r !== "object" || r === null || Array.isArray(r)) throw new Error(`INVALID_ARGUMENT: ${at} must be an object`);

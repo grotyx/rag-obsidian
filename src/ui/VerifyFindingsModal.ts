@@ -1,8 +1,8 @@
 import { Modal, Notice, TFile } from "obsidian";
 import type ScholarRagPlugin from "../../main";
-import { Finding, evidenceSection, parseFindings, quoteInSource, setFindingFields } from "../data/findings";
+import { Finding, evidenceSection, parseFindings, setFindingFields } from "../data/findings";
 import { localDate } from "../data/reference";
-import { locateQuote, normalizePages } from "../data/verify";
+import { checkQuote, normalizePages, normalizeText } from "../data/verify";
 import { findPdfFile } from "../commands/pdfs";
 import { extractPdfPages } from "../ingest/pdf";
 import { stashedText } from "../ingest/pdfStash";
@@ -46,39 +46,47 @@ export class VerifyFindingsModal extends Modal {
         console.error("[Refwright] verify: PDF read failed", pdf.path, e);
       }
     }
-    const text = stashedText(content) || str(this.fm.abstract);
+    // Without a stash the "text" is only the abstract: a quote taken from the full text (PMC) cannot be found there.
+    const stash = stashedText(content);
+    const text = stash || str(this.fm.abstract);
+    const abstractOnly = !stash;
+    const normText = normalizeText(text);
     status.setText(
       pages && pdf
-        ? `Checked against ${pdf.name} (${pages.length} pages).`
-        : text
-          ? "No readable PDF linked: checked against the extracted text or abstract."
-          : "No PDF, extracted text or abstract to check against."
+        ? `Checked against ${pdf.name} (${pages.length} pages)${text ? ", then the extracted text or abstract" : ""}.`
+        : stash
+          ? "No readable PDF linked: checked against the extracted text."
+          : text
+            ? "No readable PDF or extracted text: checked against the abstract only, so a quote from the full text is not found here."
+            : "No PDF, extracted text or abstract to check against."
     );
 
     let missing = 0;
     for (const f of findings) {
-      const page = pages ? locateQuote(f.quote, pages) : null;
-      const found = page !== null || (!pages && quoteInSource(f.quote, text));
+      const { found, page } = checkQuote(f.quote, pages, normText);
       if (!found) missing++;
-      this.row(f, page, found, pages !== null ? pdf : null);
+      this.row(f, page, found, pages !== null ? pdf : null, abstractOnly && !pages);
     }
-    status.setText(`${status.getText()} ${missing ? `${missing} of ${findings.length} not found.` : "All quotes found."}`);
+    const none = abstractOnly && !pages ? "not in the abstract" : "not found";
+    status.setText(`${status.getText()} ${missing ? `${missing} of ${findings.length} ${none}.` : "All quotes found."}`);
   }
 
-  private row(f: Finding, page: number | null, found: boolean, pdf: TFile | null): void {
+  private row(f: Finding, page: number | null, found: boolean, pdf: TFile | null, abstractOnly: boolean): void {
     const row = this.contentEl.createDiv({ cls: "srag-verify-row" });
     const head = [f.kind, f.outcome, f.effect, f.ci && `CI ${f.ci}`, f.p && `p ${f.p}`].filter(Boolean).join(" · ");
     row.createDiv({ text: head, cls: "srag-verify-head" });
     row.createEl("blockquote", { text: f.quote });
     const bar = row.createDiv({ cls: "srag-verify-bar" });
-    bar.createSpan({
-      text: !found ? "Not found" : page !== null ? `p. ${page}` : "Found in extracted text",
-      cls: found ? "" : "srag-verify-missing",
-    });
+    const label = found
+      ? page !== null ? `p. ${page}` : pdf ? "Found in text (page not located)" : "Found in extracted text"
+      : abstractOnly ? "Not in the abstract (full text not checked)" : "Not found";
+    bar.createSpan({ text: label, cls: found || abstractOnly ? "" : "srag-verify-missing" });
     if (f.verified) bar.createSpan({ text: `verified ${f.verified}`, cls: "setting-item-description" });
     if (pdf && page !== null) {
       bar.createEl("button", { text: "Open at page" }).onclick = () => {
-        void this.plugin.app.workspace.openLinkText(`${pdf.path}#page=${page}`, this.note.path, true);
+        // The dialog covers the workspace: close it, and open the PDF beside the note.
+        this.close();
+        void this.plugin.app.workspace.openLinkText(`${pdf.path}#page=${page}`, this.note.path, "split");
       };
     }
     if (found && !f.verified) {
@@ -88,6 +96,7 @@ export class VerifyFindingsModal extends Modal {
   }
 
   private async markVerified(f: Finding, page: number | null, btn: HTMLButtonElement): Promise<void> {
+    btn.disabled = true; // a second click while the write runs must not stamp twice
     const fields: Record<string, string> = { verified: localDate() };
     if (page !== null) fields.page = String(page);
     let done = false;
@@ -97,7 +106,10 @@ export class VerifyFindingsModal extends Modal {
       return next ?? c;
     });
     if (done) btn.replaceWith(createSpan({ text: `verified ${fields.verified}`, cls: "setting-item-description" }));
-    else new Notice("That finding changed in the note; reopen the check");
+    else {
+      btn.disabled = false;
+      new Notice("That finding changed in the note; reopen the check");
+    }
   }
 }
 

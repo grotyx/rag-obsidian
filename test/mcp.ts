@@ -11,7 +11,7 @@ import { handleProtocol, McpTool } from "../src/mcp/protocol";
 import { bridgeSource } from "../src/mcp/bridge";
 import { contentHash, McpVault, validateMarkdownPath } from "../src/mcp/vault";
 import { McpService, MCP_TOOLS, mcpToolsFor } from "../src/mcp/service";
-import { parseFindings } from "../src/data/findings";
+import { parseFindings, setFindingFields } from "../src/data/findings";
 import { compileMcpManuscript, renderCompiledManuscript } from "../src/write/manuscript";
 import { assertVaultPath, loadDesktopNode, mcpSetupSnippets, McpHttpServer } from "../src/mcp/http";
 import { DEFAULT_SETTINGS } from "../src/types";
@@ -717,7 +717,7 @@ async function serviceChecks(): Promise<void> {
     const noteNow = () => fake.files.get("References/ref.md")?.content ?? "";
     const src = await pdfService.callTool("get_reference_source", { citekey: "smith2024" }) as any;
     const good = { kind: "comparative", outcome: "fusion rate", intervention: "cage A", comparator: "cage B", effect: "96%", ci: "[0.5, 0.9]", p: "0.01",
-      quote: "extracted  PDF sentence. Extracted PDF sentence." };
+      quote: "Extracted  PDF sentence. Extracted PDF sentence." };
     const base = { citekey: "smith2024", expected_hash: src.hash };
     const before = noteNow();
     // fabricated quote: whole call rejected, note untouched
@@ -753,6 +753,54 @@ async function serviceChecks(): Promise<void> {
     assert.deepEqual([r3.added, r3.total], [1, 1]);
     assert.deepEqual(parseFindings(noteNow()).map((f) => f.outcome), ["only"]);
     assert.equal((noteNow().match(/## Evidence \(extracted\)/g) ?? []).length, 1);
+  }
+
+  // ── 0.11.8 evidence ──
+  {
+    const entry = () => fake.files.get("References/ref.md")!;
+    const stash = "Extracted PDF sentence. ".repeat(100).trim();
+    const gm = { kind: "prognostic", outcome: "o", quote: "Extracted PDF sentence." };
+    const hashNow = async () => ((await pdfService.callTool("get_reference", { citekey: "smith2024" })) as any).hash as string;
+    const save = async (findings: unknown[], replace = false) => pdfService.callTool("save_reference_findings", { citekey: "smith2024", expected_hash: await hashNow(), findings, replace });
+    // Astra #5: a section the user wrote below the stash is not article text.
+    entry().content = `---\ncitekey: smith2024\ntitle: Trial\n---\n\n## Notes\n\n## Full text (extracted)\n\n${stash}\n\n## Reviewer notes\n\nMy private hunch about sentinel wording.\n`;
+    const srcNotes = await pdfService.callTool("get_reference_source", { citekey: "smith2024" }) as any;
+    assert.equal(srcNotes.sourceText, stash, "source text ends where the stash does");
+    await assert.rejects(() => save([{ ...gm, quote: "My private hunch about sentinel wording." }]), /QUOTE_NOT_IN_SOURCE/);
+    // Astra #7: the acceptance check keeps case (5 mM is not 5 mm).
+    await assert.rejects(() => save([{ ...gm, quote: "extracted pdf sentence." }]), /QUOTE_NOT_IN_SOURCE/);
+    // Astra #9 / Carbon 1.6: a client cannot stamp a finding verified.
+    await assert.rejects(() => save([{ ...gm, verified: "2026-01-01" }]), /unknown field verified/);
+    // ... and a replace that repeats a human-verified finding keeps the stamp.
+    await save([gm]);
+    entry().content = setFindingFields(entry().content, parseFindings(entry().content)[0], { verified: "2026-12-01", page: "3" })!;
+    await save([gm], true);
+    const kept = parseFindings(entry().content);
+    assert.deepEqual([kept.length, kept[0].verified, kept[0].page], [1, "2026-12-01", "3"], "replace keeps verified and page of a repeated finding");
+    assert.match(String(((MCP_TOOLS.find((t) => t.name === "save_reference_findings")!.inputSchema as any).properties.findings.items.properties.page).description), /plain digits/);
+    // Carbon 1.3: a wrapped summary_model is rewritten whole.
+    entry().content = `---\ncitekey: smith2024\ntitle: Trial\nsummary_model: >-\n  a very long model name that\n  wraps over two lines\n---\n\n## Notes\n`;
+    await pdfService.callTool("save_reference_summary", {
+      citekey: "smith2024", expected_hash: await hashNow(), source_type: "stored-abstract", summary_model: "claude-code",
+      background: "B.", methods: "M.", results: "R.", conclusions: "C.",
+    });
+    const fmAfter = yaml.parse(entry().content.split(/^---$/m)[1]) as Record<string, unknown>;
+    assert.deepEqual([fmAfter.summary_model, fmAfter.summary_source, Object.keys(fmAfter).sort().join()], ["claude-code", "stored-abstract", "citekey,summary_model,summary_source,title"], "summary_model: no wrapped lines left behind");
+    // Carbon 1.5: search_findings skips retracted papers unless asked, and says which are.
+    const retractedService = new McpService({ ...plugin, library: { ...plugin.library, getItem: (k: string) => k === "jones2023" ? { ...plugin.library.getItem(k), retracted: true } : plugin.library.getItem(k) } }, vault);
+    const skipped = await retractedService.callTool("search_findings", { query: "cage", papers: ["jones2023"], rerank: false }) as any;
+    assert.equal(skipped.results.length, 0, "search_findings: retracted paper skipped by default");
+    const shown = await retractedService.callTool("search_findings", { query: "cage", papers: ["jones2023"], rerank: false, excludeRetracted: false }) as any;
+    assert.ok(shown.results.length > 0 && shown.results.every((r: any) => r.retracted === true), "search_findings: excludeRetracted=false lists them flagged");
+    // Carbon 1.19b: year_to alone does not pull in undated references.
+    const dated = { ...item, issued: { "date-parts": [[2019]] } };
+    const undated = { ...item, issued: undefined };
+    const yearService = new McpService({ ...plugin, library: { ...plugin.library, entries: () => [
+      { citekey: "d", item: dated, file: { path: "References/d.md" }, year: "2019", authors: "", title: "D" },
+      { citekey: "u", item: undated, file: { path: "References/u.md" }, year: "", authors: "", title: "U" },
+    ] } }, vault);
+    assert.deepEqual(((await yearService.callTool("list_references", { year_to: 2020 })) as any).references.map((r: any) => r.citekey), ["d"], "year_to alone excludes undated");
+    assert.equal(((await yearService.callTool("list_references", {})) as any).references.length, 2, "no year filter keeps undated");
   }
 
   // A short stash (< 2,000 chars) is not substantial: falls back to the PMC/PubMed path.

@@ -68,6 +68,7 @@ export const MCP_TOOLS: McpTool[] = [
       tags: strings("Tags that every paper must contain."),
       kind: { type: "string", enum: ["comparative", "prognostic"], description: "Only this kind of finding." },
       rerank: { type: "boolean", description: "Use the hosted cross-encoder when available. Default true." },
+      excludeRetracted: { type: "boolean", description: "Skip papers marked retracted: true. Default true; each result carries `retracted`." },
     }, ["query"]),
     annotations: { ...readOnly, openWorldHint: true },
   },
@@ -135,7 +136,7 @@ export const MCP_TOOLS: McpTool[] = [
           n: string("Sample size."), studies: string("Number of studies (pooled results)."),
           effect: string("Effect size as reported."), ci: string("Confidence interval as reported."), p: string("P value as reported."),
           direction: string("Direction of the effect."), heterogeneity: string("Heterogeneity (e.g. I2)."),
-          page: string("PDF page the quote is on, when known (a link to it opens the PDF there)."),
+          page: string("PDF page number the quote is on, as plain digits (e.g. 4), when known. Not a link and not \"p. 4\"."),
           quote: string("Verbatim sentence from the source that reports this result."),
         }, ["kind", "outcome", "quote"]),
       },
@@ -328,17 +329,15 @@ function yearOf(item: CSLItem): number {
   return typeof year === "number" ? year : 0;
 }
 
-function summaryMetadata(content: string, source: string, model: string): string {
-  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?=\r?\n|$)/);
-  if (!match) throw new Error("INVALID_REFERENCE: reference note has no YAML frontmatter");
-  const lines = match[1].split(/\r?\n/);
-  for (const [key, value] of [["summary_source", source], ["summary_model", model]]) {
-    const line = `${key}: ${/^[A-Za-z0-9._/-]+$/.test(value) ? value : JSON.stringify(value)}`;
-    const at = lines.findIndex((current) => current.startsWith(`${key}:`));
-    if (at < 0) lines.push(line);
-    else lines[at] = line;
-  }
-  return `---\n${lines.join("\n")}\n---${content.slice(match[0].length)}`;
+/** `summary_source` / `summary_model` set and the summary block swapped in one pass over the parsed
+ *  frontmatter, so a wrapped or multi-line value (a long `summary_model`) is rewritten whole instead
+ *  of leaving its continuation lines behind. */
+function withSummary(content: string, source: string, model: string, block: string[]): string {
+  const note = splitNote(content);
+  if (!note) throw new Error("INVALID_REFERENCE: reference note frontmatter does not parse");
+  note.fm.summary_source = source;
+  note.fm.summary_model = model;
+  return joinNote(note.fm, replaceSummaryBlock(note.body, block));
 }
 
 /** General vault-editing tools, separable from the library tools by a setting. */
@@ -483,16 +482,18 @@ export class McpService {
     const kind = optionalString(args, "kind");
     if (kind !== undefined && kind !== "comparative" && kind !== "prognostic") throw new Error("INVALID_ARGUMENT: kind must be comparative or prognostic");
     const rerank = args.rerank !== false;
+    if (args.excludeRetracted !== undefined && typeof args.excludeRetracted !== "boolean") throw new Error("INVALID_ARGUMENT: excludeRetracted must be a boolean");
+    const excludeRetracted = args.excludeRetracted !== false;
     let keys = stringArrayArg(args, "papers");
     if (!keys) {
       if (!this.plugin.indexManager.ready) throw new Error(this.plugin.indexManager.rebuilding ? "INDEX_REBUILDING: a rebuild is running; retry when it finishes" : "INDEX_NOT_READY: call rebuild_search_index first");
-      const hits = await this.plugin.indexManager.search(query, this.filtersOf(args), 30, { rerank, translate: false, eligible: this.eligibleFor() });
+      const hits = await this.plugin.indexManager.search(query, { ...this.filtersOf(args), excludeRetracted }, 30, { rerank, translate: false, eligible: this.eligibleFor() });
       keys = hits.map((h) => h.citekey);
     }
     keys = [...new Set(keys)];
     // Read candidates in rank order and keep the first 20 that actually carry findings — most notes
     // may have no Evidence section, so truncating before reading could leave nothing.
-    const pool: { citekey: string; title: string; year: number; path: string; finding: Finding }[] = [];
+    const pool: { citekey: string; title: string; year: number; path: string; retracted: boolean; finding: Finding }[] = [];
     let papersSearched = 0;
     let withFindings = 0;
     for (const citekey of keys) {
@@ -500,11 +501,13 @@ export class McpService {
       const file = this.plugin.library.getFile(citekey);
       const item = this.plugin.library.getItem(citekey);
       if (!file || !item) continue;
+      const retracted = item.retracted === true || item.retracted === "true";
+      if (excludeRetracted && retracted) continue;
       try { await this.vault.assertPath(file.path, false); } catch { continue; }
       papersSearched++;
       const found = parseFindings(await this.plugin.app.vault.cachedRead(file)).filter((f) => !kind || f.kind === kind);
       if (found.length) withFindings++;
-      for (const finding of found) pool.push({ citekey, title: text(item.title), year: yearOf(item), path: file.path, finding });
+      for (const finding of found) pool.push({ citekey, title: text(item.title), year: yearOf(item), path: file.path, retracted, finding });
     }
     const s = this.plugin.settings;
     let reranked = false;
@@ -541,7 +544,7 @@ export class McpService {
         .map((r) => ({ ...r, restated: isRestated(r.finding.quote) }))
         .sort((a, b) => Number(a.restated) - Number(b.restated))
         .slice(0, limit)
-        .map(({ citekey, title, year, path, finding, score, restated }) => ({ citekey, title, year, path, ...finding, score, restated })),
+        .map(({ citekey, title, year, path, retracted, finding, score, restated }) => ({ citekey, title, year, path, retracted, ...finding, score, restated })),
       papersSearched, findingsConsidered: docs.length, reranked,
       nextAction: "Cite as [@citekey]; quotes are verbatim from the paper but extracted automatically — check them against the source before relying on numbers. A review or discussion section may restate another study's result (e.g. \"X et al. reported…\"): cite the original study for such numbers, not this paper.",
     };
@@ -575,7 +578,8 @@ export class McpService {
     const limit = numberArg(args, "limit", 50, 1, 100);
     const candidates = this.plugin.library.entries()
       .filter((entry) => entry.file.path > cursor)
-      .filter((entry) => yearOf(entry.item) >= from && yearOf(entry.item) <= to)
+      // year_to alone must not pull in undated references (year 0).
+      .filter((entry) => yearOf(entry.item) >= from && yearOf(entry.item) <= to && (yearOf(entry.item) > 0 || args.year_to === undefined))
       .filter((entry) => !author || (entry.authorsAll ?? entry.authors).toLowerCase().includes(author))
       .filter((entry) => !status || (typeof entry.item.status === "string" && entry.item.status.toLowerCase() === status))
       .filter((entry) => tags.every((tag) => tagsOf(entry.item.tags).includes(tag)))
@@ -695,7 +699,7 @@ export class McpService {
     const expectedHash = stringArg(args, "expected_hash");
     const model = optionalString(args, "summary_model")?.trim() || "external-mcp-client";
     const result = await this.vault.editNote(file.path, expectedHash, (content) =>
-      replaceSummaryBlock(summaryMetadata(content, source, model), summaryBlock(sections)));
+      withSummary(content, source, model, summaryBlock(sections)));
     return { ...result, citekey, summarySource: source };
   }
 

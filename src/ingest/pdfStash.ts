@@ -11,11 +11,23 @@ export function hasStashedText(body: string): boolean {
   return body.includes(STASH_MARKER);
 }
 
-/** Text after the marker, trimmed; "" when the body carries no stash. The one place that reads
- *  the stash back out, mirroring `appendStash`'s write. */
+/** `[start, end)` of the stash in `body`: the marker through the line before the next `## `
+ *  heading, or EOF. `appendStash` writes the stash last, but the user (or a merge, or Highlights)
+ *  may add sections below it, and those are not article text. null when there is no stash.
+ *  ponytail: a line of the PDF text itself that starts with "## " would end the stash early. */
+export function stashRange(body: string): [number, number] | null {
+  const start = body.indexOf(STASH_MARKER);
+  if (start < 0) return null;
+  const from = start + STASH_MARKER.length;
+  const next = body.indexOf("\n## ", from);
+  return [start, next < 0 ? body.length : next + 1];
+}
+
+/** The stash's text, trimmed; "" when the body carries no stash. The one place that reads the
+ *  stash back out, mirroring `appendStash`'s write, and it stops where the stash does. */
 export function stashedText(body: string): string {
-  const idx = body.indexOf(STASH_MARKER);
-  return idx < 0 ? "" : body.slice(idx + STASH_MARKER.length).trim();
+  const r = stashRange(body);
+  return r ? body.slice(r[0] + STASH_MARKER.length, r[1]).trim() : "";
 }
 
 /** Append `text` under the marker. Idempotent: a body that already carries the section comes
