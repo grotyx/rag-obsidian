@@ -1,5 +1,5 @@
 import { App, TFile, normalizePath, debounce, Debouncer, Platform, Notice } from "obsidian";
-import { ScholarRagSettings, effective } from "../types";
+import { ScholarRagSettings, effective, openaiKey } from "../types";
 import { Library } from "../data/library";
 import { createProvider, EmbeddingProvider } from "./embedding";
 import { VectorStore, SearchHit, SearchFilters, needsReference, referenceAllowed, StoredMeta, INDEX_SCHEMA, VECTOR_SLICE_BYTES, DOC_PART_CHARS, docPartName } from "./store";
@@ -816,7 +816,7 @@ export class IndexManager {
     out.asked = rerank;
     out.ok = false;
     if (rerank) {
-      const key = this.settings.openaiApiKey;
+      const key = openaiKey(this.settings);
       if (!key) this.rerankFailed("no OpenRouter API key is set", out);
       // `abstract`: score each hit's paper (title + abstract) instead of the passage itself.
       const api = { baseUrl: this.settings.openaiBaseUrl, apiKey: key, model: this.settings.rerankModel };

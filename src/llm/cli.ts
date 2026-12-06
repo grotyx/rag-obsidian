@@ -174,6 +174,10 @@ export async function assertExecutableAllowed(
       `Refusing to run "${bin}": the "${settingLabel}" setting (Settings → Refwright) must point to a file named ${provider}.`
     );
   }
+  // A relative path would be checked against Obsidian's cwd but spawned from the temp dir.
+  if (!nodeRequire<PathModuleLike>("node:path").isAbsolute(bin)) {
+    throw new Error(`Refusing to run "${bin}": "${settingLabel}" (Settings → Refwright) must be an absolute path.`);
+  }
   if (!vaultRoot) return;
   const fsp = nodeRequire<FsPromisesLike>("node:fs/promises");
   const resolve = async (p: string): Promise<string> => {
@@ -240,14 +244,16 @@ export async function runCli(
   const os = nodeRequire<OsModuleLike>("node:os");
   const path = nodeRequire<PathModuleLike>("node:path");
 
-  const bin = settings.cliPath || firstExisting(cliCandidates(provider, os.homedir(), process.platform), fs);
-  if (!bin) {
+  const found = settings.cliPath || firstExisting(cliCandidates(provider, os.homedir(), process.platform), fs);
+  if (!found) {
     throw new Error(
       `No ${provider} executable found — set "CLI executable" under Settings → Refwright.`
     );
   }
 
-  await assertExecutableAllowed(provider, bin, "CLI executable");
+  await assertExecutableAllowed(provider, found, "CLI executable");
+  // A user-set path runs as its real path (the one the containment check saw); a missing file throws.
+  const bin = settings.cliPath ? await fsp.realpath(found) : found;
 
   const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), "rag-obsidian-cli-"));
   try {

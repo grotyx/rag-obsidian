@@ -28,6 +28,8 @@ export interface ScholarRagSettings {
   ollamaUrl: string;
   openaiBaseUrl: string;
   openaiApiKey: string;
+  /** Origin the key was saved for (device-local, kept in the keychain beside it): the key is sent only there. Empty = not bound yet. */
+  openaiKeyOrigin: string;
   chunkChars: number;
   topK: number;
   /** Keep the search index in the OS cache folder instead of the plugin folder, so a synced
@@ -102,6 +104,7 @@ export const DEFAULT_SETTINGS: ScholarRagSettings = {
   ollamaUrl: "http://localhost:11434",
   openaiBaseUrl: "https://openrouter.ai/api/v1",
   openaiApiKey: "",
+  openaiKeyOrigin: "",
   chunkChars: 1200,
   topK: 20,
   indexLocal: false,
@@ -181,6 +184,31 @@ export interface CSLItem {
  *  back); every consumer reads the value through here. */
 export function effective(settings: ScholarRagSettings, key: "referencesFolder" | "ollamaUrl" | "openaiBaseUrl"): string {
   return (settings[key] || "").trim() || DEFAULT_SETTINGS[key];
+}
+
+/** scheme + host + port of a URL, lowercased; "" when it does not parse. */
+export function originOf(url: string): string {
+  try {
+    return new URL(url.trim()).origin.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+/** The OpenAI-compatible API key, but only for the origin it was saved for: a changed (or synced)
+ *  base URL must not receive the previous host's key. "" when it would go elsewhere; a key with no
+ *  recorded origin (never bound) is still sent, `loadSettings` binds it on startup. */
+export function openaiKey(s: Pick<ScholarRagSettings, "openaiApiKey" | "openaiKeyOrigin" | "openaiBaseUrl">): string {
+  if (!s.openaiApiKey) return "";
+  const bound = s.openaiKeyOrigin;
+  return !bound || bound === originOf((s.openaiBaseUrl || "").trim() || DEFAULT_SETTINGS.openaiBaseUrl) ? s.openaiApiKey : "";
+}
+
+/** Error text for a missing key, naming the cause when a key exists but belongs to another host. */
+export function openaiKeyMissing(s: Pick<ScholarRagSettings, "openaiApiKey" | "openaiKeyOrigin" | "openaiBaseUrl">): string {
+  return s.openaiApiKey && !openaiKey(s)
+    ? "The API key was saved for a different base URL — enter it again in Settings → Refwright → API key (OpenRouter or OpenAI)"
+    : "API key not set — Settings → Refwright → API key (OpenRouter or OpenAI)";
 }
 
 /** True only for an https URL whose host is openrouter.ai or a subdomain — not for a URL that merely

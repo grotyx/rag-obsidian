@@ -1,6 +1,6 @@
 import { rec, arr, str } from "../util/json";
 import { requestWithRetry } from "../util/retry";
-import { ScholarRagSettings, effective, isOpenRouter } from "../types";
+import { ScholarRagSettings, effective, isOpenRouter, openaiKey, openaiKeyMissing } from "../types";
 import { runCli } from "./cli";
 
 export { requestWithRetry };
@@ -82,8 +82,8 @@ export class LLMClient {
   }
 
   private async openai(messages: ChatMessage[], system: string, opts: ChatOpts = {}): Promise<string> {
-    const key = this.settings.openaiApiKey;
-    if (!key) throw new Error("API key not set — Settings → Refwright → API key (OpenRouter or OpenAI)");
+    const key = openaiKey(this.settings);
+    if (!key) throw new Error(openaiKeyMissing(this.settings));
     const body: Record<string, unknown> = {
       model: this.settings.llmModel,
       messages: [{ role: "system", content: system }, ...messages],

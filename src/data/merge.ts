@@ -309,6 +309,9 @@ export interface LinkRef {
 export interface LinkKeeper {
   basename: string;
   path: string;
+  /** Wikilink target that resolves to the keeper from the note being rewritten (what
+   *  `fileToLinktext` returns: a path when the bare name would be ambiguous); defaults to `basename`. */
+  linktext?: string;
 }
 
 // `[[target]]` / `![[target]]` with an optional `#heading` and/or `|alias`, kept verbatim.
@@ -319,7 +322,7 @@ const MDLINK_ONE = /^(!?\[[^\]]*\]\()(<?)([^)#>]*)(#[^)>]*)?(>?\))$/;
 /** The same link text pointing at `keeper`; `null` for a spelling this does not understand. */
 export function rewriteLinkText(original: string, keeper: LinkKeeper): string | null {
   const w = WIKILINK_ONE.exec(original);
-  if (w) return `${w[1]}${keeper.basename}${w[3]}${w[4]}`;
+  if (w) return `${w[1]}${keeper.linktext ?? keeper.basename}${w[3]}${w[4]}`;
   const m = MDLINK_ONE.exec(original);
   if (m && (m[2] || !/\s/.test(m[3]))) return `${m[1]}${m[2]}${m[2] ? keeper.path : encodeURI(keeper.path)}${m[4] ?? ""}${m[5]}`;
   return null;

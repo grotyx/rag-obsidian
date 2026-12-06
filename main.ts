@@ -11,7 +11,7 @@ import {
   setTooltip,
   debounce,
 } from "obsidian";
-import { ScholarRagSettings, DEFAULT_SETTINGS, SECRET_FIELDS, SecretField } from "./src/types";
+import { ScholarRagSettings, DEFAULT_SETTINGS, SECRET_FIELDS, SecretField, effective, originOf } from "./src/types";
 import { ScholarRagSettingTab } from "./src/settings";
 import { LLMClient } from "./src/llm/client";
 import { setCliVaultRoot } from "./src/llm/cli";
@@ -607,7 +607,7 @@ export default class ScholarRagPlugin extends Plugin {
   }
 
   /** secretStorage id for a settings field — lowercase alphanumeric + dashes, as the API requires. */
-  private secretId(field: SecretField): string {
+  private secretId(field: SecretField | "openaiKeyOrigin"): string {
     return `${this.manifest.id}-${field.toLowerCase()}`;
   }
 
@@ -633,6 +633,11 @@ export default class ScholarRagPlugin extends Plugin {
     if (this.settings.llmMaxTokens === 1024) this.settings.llmMaxTokens = DEFAULT_SETTINGS.llmMaxTokens;
     const store = this.secretStore();
     if (!store) {
+      // No keychain: key and origin both live in data.json and travel together.
+      if (this.settings.openaiApiKey && !this.settings.openaiKeyOrigin) {
+        this.settings.openaiKeyOrigin = originOf(effective(this.settings, "openaiBaseUrl"));
+        migrated = true;
+      }
       if (migrated) await this.saveSettings();
       return;
     }
@@ -664,6 +669,13 @@ export default class ScholarRagPlugin extends Plugin {
         }
       }
     }
+    // The key goes only to the origin it was saved for. That origin is device-local like the key
+    // (keychain), never taken from a synced data.json; a key with no origin yet adopts the current URL.
+    this.settings.openaiKeyOrigin = store.getSecret(this.secretId("openaiKeyOrigin")) || "";
+    if (this.settings.openaiApiKey && !this.settings.openaiKeyOrigin) {
+      this.settings.openaiKeyOrigin = originOf(effective(this.settings, "openaiBaseUrl"));
+      migrated = true;
+    }
     if (migrated) await this.saveSettings(); // re-persist data.json with the keys blanked
   }
 
@@ -681,6 +693,12 @@ export default class ScholarRagPlugin extends Plugin {
           console.warn(`${this.manifest.id}: secretStorage write failed for ${field}; keeping key in data.json`, e);
           this.warnSecretFallback(field);
         }
+      }
+      try {
+        store.setSecret(this.secretId("openaiKeyOrigin"), this.settings.openaiKeyOrigin);
+        data.openaiKeyOrigin = "";
+      } catch (e) {
+        console.warn(`${this.manifest.id}: secretStorage write failed for openaiKeyOrigin`, e);
       }
       await this.saveData(data);
     } else {

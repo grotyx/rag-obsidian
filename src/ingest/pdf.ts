@@ -207,7 +207,7 @@ async function readHighlights(doc: PdfDocument): Promise<PdfHighlight[]> {
       });
     for (const a of anns) {
       const contentsObj = rec(a.contentsObj);
-      const note = str(contentsObj.str ?? a.contents).trim();
+      const note = str(contentsObj.str ?? a.contents).replace(/\s+/g, " ").trim(); // one list line, no heading
       const subtype = str(a.subtype);
       if (MARKUP.has(subtype)) {
         const rects = quadRects(a);

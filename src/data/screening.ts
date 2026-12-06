@@ -95,7 +95,8 @@ export const ROB_OVERALL = ["low", "some concerns", "moderate", "serious", "crit
 export interface ScreeningFields {
   kq?: string[];
   include?: IncludeValue;
-  level?: Level;
+  /** For level, design and screening_note an empty string clears the field, like `guideline`. */
+  level?: Level | "";
   design?: string;
   screening_note?: string;
   /** Guideline the record was screened for (e.g. "BE"); empty string clears it. */
@@ -153,8 +154,8 @@ export function applyScreening(fm: Record<string, unknown>, fields: ScreeningFie
   if (touched && finalInclude === "include" && finalKq.length === 0) {
     throw new Error("INVALID_ARGUMENT: include requires at least one kq");
   }
-  if (fields.design !== undefined && (typeof fields.design !== "string" || !fields.design.trim())) {
-    throw new Error("INVALID_ARGUMENT: design must be a non-empty string");
+  if (fields.design !== undefined && typeof fields.design !== "string") {
+    throw new Error("INVALID_ARGUMENT: design must be a string");
   }
   for (const [name, allowed] of [["rob_tool", ROB_TOOLS], ["rob_overall", ROB_OVERALL]] as const) {
     const v = fields[name];
@@ -178,14 +179,20 @@ export function applyScreening(fm: Record<string, unknown>, fields: ScreeningFie
     dropLegacy((t) => (INCLUDE_VALUES as readonly string[]).includes(t));
   }
   if (fields.level !== undefined) {
-    fm.level = fields.level;
+    if (fields.level) fm.level = fields.level;
+    else delete fm.level;
     dropLegacy((t) => t.startsWith("level-"));
   }
   if (fields.design !== undefined) {
-    fm.design = fields.design;
+    const d = fields.design.trim();
+    if (d) fm.design = d;
+    else delete fm.design;
     dropLegacy((t) => t.startsWith("design-"));
   }
-  if (fields.screening_note !== undefined) fm.screening_note = fields.screening_note;
+  if (fields.screening_note !== undefined) {
+    if (fields.screening_note.trim()) fm.screening_note = fields.screening_note;
+    else delete fm.screening_note;
+  }
   if (fields.guideline !== undefined) {
     const g = fields.guideline.trim();
     if (g) fm.guideline = g;

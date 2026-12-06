@@ -131,7 +131,9 @@ import {
   buildNote,
   localDate,
 } from "../src/data/reference";
-import { DEFAULT_SETTINGS, effective } from "../src/types";
+import { DEFAULT_SETTINGS, effective, openaiKey, openaiKeyMissing, originOf } from "../src/types";
+import { OpenAIProvider } from "../src/index/providers/openai";
+import { citedNumbers } from "../src/util/anchors";
 import { applyScreening, dedupeKq, hasKq, kqChipIds, kqChoices, kqKey, toggleKq } from "../src/data/screening";
 import { robMarkdown, RobRecord, toRobRecord } from "../src/data/rob";
 import { prismaCounts, prismaMarkdown, PrismaRecord, toPrismaRecord } from "../src/data/prisma";
@@ -1643,12 +1645,12 @@ check(
     "applyScreening: kq / level / design each drop their legacy mirrored tags"
   );
 
-  // an invalid design (empty/blank, not just any free text) is rejected before anything is written.
+  // a non-string design is rejected before anything is written (a blank one clears the field, below).
   const fm5: Record<string, unknown> = { tags: [] };
   assert.throws(
-    () => applyScreening(fm5, { design: "   " }),
-    /design must be a non-empty string/,
-    "applyScreening: a blank design is rejected"
+    () => applyScreening(fm5, { design: 5 as unknown as string }),
+    /design must be a string/,
+    "applyScreening: a non-string design is rejected"
   );
   check(!("design" in fm5), "applyScreening: rejected design call left fm.design unset");
 }
@@ -2721,14 +2723,16 @@ check(
     const other = mkf("Notes/draft.md");
     const decoy = mkf("Notes/lose2020.md"); // same basename, different note: a short link from Notes/ means THIS one
     const unclear = mkf("Notes/odd.md");
+    const samename = mkf("Notes/keep2020.md"); // a bare [[keep2020]] from Notes/ would mean THIS note, not the keeper
     const texts = new Map<string, string>([
+      [samename.path, "same name as the keeper\n"],
       [keeper.path, "---\ncitekey: keep2020\n---\n\n## Notes\n\nk\n"],
       [loser.path, "---\ncitekey: lose2020\n---\n\n## Notes\n\nl\n"],
       [other.path, "A [[lose2020]] b [md](../References/lose2020.md#r) c ![[References/lose2020.md]] d `[[lose2020]]`\n"],
       [decoy.path, "decoy\n"],
       [unclear.path, "odd [x](../References/lose2020.md \"title\")\n"],
     ]);
-    const all = [keeper, loser, other, decoy, unclear];
+    const all = [keeper, loser, other, decoy, unclear, samename];
     const lnk = (text: string, original: string, link: string) => ({ link, original, position: { start: { offset: text.indexOf(original) } } });
     const t = texts.get(other.path)!;
     const cacheLinks: Record<string, { links: unknown[]; embeds: unknown[] }> = {
@@ -2755,6 +2759,7 @@ check(
         metadataCache: {
           getFileCache: (f: TFile) => ({ frontmatter: { citekey: f.basename }, ...(cacheLinks[f.path] ?? {}) }),
           resolvedLinks: { [other.path]: { [decoy.path]: 1, [loser.path]: 3 }, [unclear.path]: { [loser.path]: 1 } },
+          fileToLinktext: (f: TFile) => (all.some((o) => o !== f && o.basename === f.basename && texts.has(o.path)) ? f.path.replace(/\.md$/, "") : f.basename),
           getFirstLinkpathDest: (target: string, from: string) => {
             const norm = target.replace(/^\.\.\//, "").replace(/\.md$/, "");
             const hit = all.find((f) => f.path.replace(/\.md$/, "") === norm) ?? all.find((f) => f.basename === norm && f.path.startsWith(from.replace(/[^/]*$/, "")));
@@ -2768,8 +2773,8 @@ check(
     const r = await mergeDuplicateGroups(plugin as never, [plan]);
     const after = texts.get(other.path)!;
     check(
-      after === "A [[lose2020]] b [md](References/keep2020.md#r) c ![[keep2020]] d `[[lose2020]]`\n",
-      `mergeDuplicateGroups: markdown link and embed to the loser are moved; a bare link that resolves to another note and code are left (${JSON.stringify(after)})`
+      after === "A [[lose2020]] b [md](References/keep2020.md#r) c ![[References/keep2020]] d `[[lose2020]]`\n",
+      `mergeDuplicateGroups: markdown link and embed to the loser are moved (embed by path: a same-named note sits beside the referrer); a bare link that resolves to another note and code are left (${JSON.stringify(after)})`
     );
     check(r.losersKept === 1 && r.notesTrashed === 0 && texts.has(loser.path) && trashed.length === 0, "mergeDuplicateGroups: a loser with a link it could not move is kept, not trashed");
   }
@@ -4547,6 +4552,82 @@ check(
   check(coupledCandidates([mkHit("seed")], graph, lib).map((h) => h.citekey).join() === "bad,ok", "coupledCandidates: unfiltered keeps neighbours");
   check(coupledCandidates([mkHit("seed")], graph, lib, { maxPerHit: 5, filters: { excludeRetracted: true } }).map((h) => h.citekey).join() === "ok", "coupledCandidates: excludeRetracted drops the retracted neighbour");
   check(coupledCandidates([mkHit("seed")], graph, lib, { filters: { included: true } }).length === 0, "coupledCandidates: included filter drops unscreened neighbours");
+}
+
+// ── 0.11.8 security-misc ──
+{
+  // CARBON 1.1: a relative CLI path is checked against one cwd and spawned from another
+  setCliVaultRoot("");
+  let rel = "";
+  await assertExecutableAllowed("codex", "../vault/codex", "CLI executable").catch((e: Error) => { rel = e.message; });
+  check(/must be an absolute path/.test(rel), "assertExecutableAllowed: a relative path is refused");
+  let relRun = "";
+  await runCli({ ...DEFAULT_SETTINGS, llmProvider: "codex", cliPath: "bin/codex" }, [{ role: "user", content: "hi" }], "sys").catch((e: Error) => { relRun = e.message; });
+  check(/must be an absolute path/.test(relRun), "runCli: a relative cliPath is refused before anything runs");
+  let missing = "";
+  await runCli({ ...DEFAULT_SETTINGS, llmProvider: "codex", cliPath: "/nonexistent-dir/codex" }, [{ role: "user", content: "hi" }], "sys").catch((e: Error) => { missing = e.message; });
+  check(/ENOENT/.test(missing), "runCli: a missing user-set path fails on the real-path lookup, not silently");
+
+  // ASTRA #8: the key is sent only to the origin it was saved for
+  const bound = { openaiApiKey: "k", openaiKeyOrigin: "https://openrouter.ai", openaiBaseUrl: "https://openrouter.ai/api/v1" };
+  check(openaiKey(bound) === "k", "openaiKey: same origin → key");
+  check(openaiKey({ ...bound, openaiBaseUrl: "https://OpenRouter.ai/other/path" }) === "k", "openaiKey: origin compare ignores case and path");
+  check(openaiKey({ ...bound, openaiBaseUrl: "https://evil.example/v1" }) === "", "openaiKey: another host → no key");
+  check(openaiKey({ ...bound, openaiBaseUrl: "http://openrouter.ai/api/v1" }) === "", "openaiKey: same host, other scheme → no key");
+  check(openaiKey({ ...bound, openaiBaseUrl: "" }) === "k", "openaiKey: empty base URL means the default host");
+  check(openaiKey({ ...bound, openaiKeyOrigin: "" }) === "k", "openaiKey: a key not bound yet is still sent (loadSettings binds it)");
+  check(originOf("not a url") === "" && originOf(" https://a.b:8443/x ") === "https://a.b:8443", "originOf: trims, drops the path, '' when unparseable");
+  check(/different base URL/.test(openaiKeyMissing({ ...bound, openaiBaseUrl: "https://evil.example/v1" })) && /not set/.test(openaiKeyMissing({ ...bound, openaiApiKey: "" })), "openaiKeyMissing: names the cause");
+  const calls: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (u: unknown) => { calls.push(String(u)); return new Response("{}", { status: 200 }); }) as typeof fetch;
+  try {
+    const moved = { ...DEFAULT_SETTINGS, openaiApiKey: "k", openaiKeyOrigin: "https://openrouter.ai", openaiBaseUrl: "https://evil.example/v1", llmProvider: "openai" as const, llmModel: "m" };
+    let e1 = "";
+    await new LLMClient(moved).chat([{ role: "user", content: "hi" }], "sys").catch((e: Error) => { e1 = e.message; });
+    let e2 = "";
+    await new OpenAIProvider(moved).embed(["x"]).catch((e: Error) => { e2 = e.message; });
+    check(/different base URL/.test(e1) && /different base URL/.test(e2) && calls.length === 0, `chat and embeddings send nothing to a host the key was not saved for (${calls.length} requests)`);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
+
+// ── 0.11.8 misc ──
+{
+  // ASTRA #10: the rewritten wikilink resolves from the referring note (path when the name is ambiguous)
+  const k = { basename: "Study", path: "References/Study.md", linktext: "References/Study" };
+  check(rewriteLinkText("[[Old study#Results|see]]", k) === "[[References/Study#Results|see]]", "rewriteLinkText: uses the link text relative to the referring note, keeps heading and alias");
+  check(rewriteLinkText("[[old]]", { basename: "Study", path: "References/Study.md" }) === "[[Study]]", "rewriteLinkText: no linktext → basename as before");
+
+  // CARBON 1.16: level, design and note can be cleared
+  const fmc: Record<string, unknown> = { level: "2", design: "RCT", screening_note: "why", tags: ["level-3", "design-x", "keep"] };
+  const rc = applyScreening(fmc, { level: "", design: "", screening_note: "" });
+  check(!("level" in fmc) && !("design" in fmc) && !("screening_note" in fmc), "applyScreening: empty string deletes level, design and screening_note");
+  check(JSON.stringify(rc.tags) === JSON.stringify(["keep"]) && rc.fields.level === null && rc.fields.design === null && rc.fields.screening_note === null, "applyScreening: cleared fields drop their legacy tags and read back null");
+  const fmu: Record<string, unknown> = { level: "2", design: "RCT" };
+  applyScreening(fmu, { include: "pending" });
+  check(fmu.level === "2" && fmu.design === "RCT", "applyScreening: fields not passed are left alone");
+
+  // CARBON 1.19c: a multi-line sticky note stays on one line and cannot start a heading
+  setPdfjsLoader(async () => ({
+    GlobalWorkerOptions: { workerSrc: "" },
+    getDocument: () => ({
+      promise: Promise.resolve({
+        numPages: 1,
+        getPage: async () => ({
+          getTextContent: async () => ({ items: [] }),
+          getAnnotations: async () => [{ subtype: "Text", contents: "first line\n\n## Heading\r\n  last" }],
+        }),
+      }),
+    }),
+  }));
+  const hl = await extractPdfHighlights(new ArrayBuffer(8));
+  check(hl.length === 1 && hl[0].text === "first line ## Heading last", `extractPdfHighlights: sticky-note whitespace collapsed to one line (${JSON.stringify(hl)})`);
+
+  // ASTRA UX / CARBON UX 5: which sources the answer cites
+  check([...citedNumbers("A [1]. B [3, 4] and [6-8], not [x] or 2.")].join() === "1,3,4,6,7,8", "citedNumbers: [n], [a, b] and [a-b]");
+  check(citedNumbers("no anchors").size === 0, "citedNumbers: none");
 }
 
 console.log(`unit: all ${passed} assertions passed`);

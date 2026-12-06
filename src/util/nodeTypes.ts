@@ -55,6 +55,8 @@ declare global {
 
 export interface StatsLike {
   uid: number;
+  dev?: number;
+  ino?: number;
   isFile(): boolean;
   isSymbolicLink(): boolean;
   size: number;
@@ -90,7 +92,7 @@ export interface FsPromisesLike {
 export interface FsSyncLike {
   existsSync(path: string): boolean;
   realpathSync: ((path: string) => string) & { native(path: string): string };
-  statSync(path: string): { uid: number };
+  statSync(path: string): { uid: number; dev?: number; ino?: number };
   constants: { O_RDONLY: number; O_NOFOLLOW?: number };
   openSync(path: string, flags: number): number;
   fstatSync(fd: number): { uid: number; mode: number; isFile(): boolean };

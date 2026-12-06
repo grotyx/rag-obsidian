@@ -1,3 +1,4 @@
+import { citedNumbers } from "../util/anchors";
 import { ItemView, WorkspaceLeaf, Notice, MarkdownRenderer, normalizePath } from "obsidian";
 import type ScholarRagPlugin from "../../main";
 import { RagChat, RagAnswer, AnswerSource, ChatTurn } from "../chat/rag";
@@ -62,7 +63,8 @@ export class ChatView extends ItemView {
     const clear = composer.createEl("button", { text: "Clear", attr: { "aria-label": "Clear chat" } });
     clear.onclick = () => void this.clear();
     this.inputEl.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.shiftKey) {
+      // Enter that confirms an IME composition (Korean, Japanese, Chinese) must not send the question.
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
         void this.send();
       }
@@ -210,6 +212,7 @@ export class ChatView extends ItemView {
       if (epoch !== this.epoch) return;
       const msg = e instanceof Error ? e.message : String(e);
       this.bubble("system", `⚠ ${msg}`);
+      if (!this.inputEl.value) this.inputEl.value = query; // keep the question so a retry is one click
     } finally {
       this.pending = false;
       this.sendBtn.disabled = false;
@@ -248,11 +251,24 @@ export class ChatView extends ItemView {
         cls: "srag-sources-head",
         text: filterSummary ? `Sources (${filterSummary})` : "Sources",
       });
-      for (const s of ans.sources) {
-        const row = src.createDiv({ cls: "srag-source" });
-        row.createSpan({ cls: "srag-source-n", text: `[${s.n}]` });
-        row.createSpan({ cls: "srag-source-text", text: ` ${s.formatted}` });
-        activatable(row, () => void this.openCitekey(s.citekey));
+      const cited = citedNumbers(ans.text);
+      const used = ans.sources.filter((s) => cited.has(s.n));
+      // Sources the answer cites come first; the rest are marked as retrieved only. Nothing cited
+      // (no [n] in the text): list them all as before.
+      const row = (s: AnswerSource): void => {
+        const r = src.createDiv({ cls: "srag-source" });
+        r.createSpan({ cls: "srag-source-n", text: `[${s.n}]` });
+        r.createSpan({ cls: "srag-source-text", text: ` ${s.formatted}` });
+        activatable(r, () => void this.openCitekey(s.citekey));
+      };
+      if (!used.length) ans.sources.forEach(row);
+      else {
+        used.forEach(row);
+        const rest = ans.sources.filter((s) => !cited.has(s.n));
+        if (rest.length) {
+          src.createDiv({ cls: "srag-sources-head", text: "Also retrieved (not cited in the answer)" });
+          rest.forEach(row);
+        }
       }
     }
     const save = wrap.createEl("button", { cls: "srag-save-answer", text: "Save as note" });

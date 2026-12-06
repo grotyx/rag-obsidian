@@ -1,5 +1,5 @@
 import type ScholarRagPlugin from "../../main";
-import type { CSLItem, SummarySections } from "../types";
+import { openaiKey, type CSLItem, type SummarySections } from "../types";
 import { detectId, fetchMetadata, SourceId } from "../ingest/metadata";
 import { fetchPmcFullText, fetchPubmedRecord, PubmedHit, searchPubmedPage } from "../ingest/pubmedSearch";
 import { STASH_MARKER, stashedText } from "../ingest/pdfStash";
@@ -516,10 +516,10 @@ export class McpService {
     const fair: typeof pool = [];
     for (let r = 0; fair.length < pool.length && lists.some((l) => r < l.length); r++) for (const l of lists) if (l[r]) fair.push(l[r]);
     let ranked = fair.map((p, i) => ({ ...p, score: 0, i }));
-    const canRerank = rerank && canHostedRerank(s) && !!s.openaiApiKey && fair.length > 0;
+    const canRerank = rerank && canHostedRerank(s) && !!openaiKey(s) && fair.length > 0;
     const docs = (canRerank ? ranked.slice(0, 100) : ranked).map((p) => ({ text: findingText(p.finding), p }));
     if (canRerank) {
-      const r = await hostedRerank({ baseUrl: s.openaiBaseUrl, apiKey: s.openaiApiKey, model: s.rerankModel }, query, docs, {
+      const r = await hostedRerank({ baseUrl: s.openaiBaseUrl, apiKey: openaiKey(s), model: s.rerankModel }, query, docs, {
         maxChars: 500,
         onFail: (why) => this.plugin.indexManager.rerankFailed(why),
       });

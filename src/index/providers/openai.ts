@@ -1,5 +1,5 @@
 import { requestWithRetry } from "../../util/retry";
-import { ScholarRagSettings, effective } from "../../types";
+import { ScholarRagSettings, effective, openaiKey, openaiKeyMissing } from "../../types";
 import { EmbeddingProvider } from "../embedding";
 import { rec, arr, num, isNumberArray } from "../../util/json";
 
@@ -10,16 +10,18 @@ export class OpenAIProvider implements EmbeddingProvider {
   private base: string;
   private model: string;
   private key: string;
+  private missing: string;
 
   constructor(settings: ScholarRagSettings) {
     this.model = settings.embeddingModel || "text-embedding-3-small";
     this.base = effective(settings, "openaiBaseUrl").replace(/\/+$/, "");
-    this.key = settings.openaiApiKey;
+    this.key = openaiKey(settings);
+    this.missing = openaiKeyMissing(settings);
     this.id = `openai:${this.model}`;
   }
 
   async embed(texts: string[]): Promise<number[][]> {
-    if (!this.key) throw new Error("API key not set — Settings → Refwright → API key (OpenRouter or OpenAI)");
+    if (!this.key) throw new Error(this.missing);
     // A 2xx whose payload is short or malformed is usually a transient upstream hiccup: ask again.
     let vectors: { i: number; embedding: number[] }[] | null = null;
     for (let attempt = 1; !vectors; attempt++) {

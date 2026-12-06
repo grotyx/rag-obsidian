@@ -35,6 +35,7 @@ function bridgeMain(): void {
     process.exit(2);
   }
   let vault: string;
+  let vaultId = "";
   try {
     // Must match the same NFC normalization the plugin applies before hashing its discovery
     // filename (src/mcp/http.ts) — otherwise a vault path with decomposed Unicode (common from
@@ -42,7 +43,12 @@ function bridgeMain(): void {
     // discovery file the plugin wrote is never found. `.native` for the same reason on Windows:
     // the plugin resolves with fs.promises.realpath (native), which expands 8.3 short names
     // like RUNNER~1; the JS realpathSync does not, so the two sides would hash different paths.
-    vault = fs.realpathSync.native(process.argv[at + 1]).normalize("NFC");
+    const real = fs.realpathSync.native(process.argv[at + 1]);
+    vault = real.normalize("NFC");
+    // The hash below cannot tell two folders apart whose names differ only in Unicode
+    // normalization (Linux); the folder's device+inode can. Matches the server's `vaultId`.
+    const st = fs.statSync(real);
+    if (st.ino) vaultId = `${st.dev ?? 0}:${st.ino}`;
   } catch {
     process.stderr.write(`rag-obsidian MCP: vault not found: ${process.argv[at + 1]}\n`);
     process.exit(2);
@@ -68,7 +74,7 @@ function bridgeMain(): void {
       process.stdout.write(failure(null, "Invalid JSON from MCP client") + "\n");
       return;
     }
-    let info: { port: number; token: string };
+    let info: { port: number; token: string; vaultId?: string };
     try {
       // The discovery path is predictable (sha256 of the vault path) and lives in a shared temp
       // directory. On a multi-user machine, anyone can pre-plant a well-formed file there while
@@ -94,8 +100,10 @@ function bridgeMain(): void {
       } finally {
         fs.closeSync(fd);
       }
-      info = JSON.parse(raw) as { port: number; token: string };
+      info = JSON.parse(raw) as { port: number; token: string; vaultId?: string };
       if (!Number.isInteger(info.port) || typeof info.token !== "string") throw new Error("invalid discovery file");
+      // Another vault's server owns this file (same hash, different folder): never send it this vault's calls.
+      if (vaultId && typeof info.vaultId === "string" && info.vaultId !== vaultId) throw new Error("discovery file belongs to another vault");
     } catch {
       if (request.id !== undefined) {
         process.stdout.write(failure(request.id, "Obsidian MCP is unavailable. Open this vault in Obsidian and enable MCP access.") + "\n");

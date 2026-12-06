@@ -55,6 +55,8 @@ export class ScreeningView extends ItemView {
   private queue: QueueItem[] = [];
   private index = 0;
   private working: { kq: string[]; level?: Level; design?: string; note: string } = { kq: [], note: "" };
+  /** What the note held when it was shown: a field is cleared ("") only if it had a value then. */
+  private loaded: { level?: Level; design?: string; note: string } = { note: "" };
   private loadedMtime: number | null = null;
   private writing = false;
   /** Bumped per `showCurrent`: a render that lost the race must not append its controls, or the
@@ -205,6 +207,7 @@ export class ScreeningView extends ItemView {
       design: typeof item.design === "string" ? item.design : undefined,
       note: text(item.screening_note),
     };
+    this.loaded = { level: this.working.level, design: this.working.design, note: this.working.note.trim() };
 
     this.bodyEl.createEl("h2", { text: item.title || entry.citekey });
     const meta = [entry.authors, entry.year, entry.journal].filter(Boolean).join(" · ");
@@ -363,9 +366,9 @@ export class ScreeningView extends ItemView {
     return {
       kq: dedupeKq(this.working.kq),
       include,
-      level: this.working.level,
-      design: this.working.design,
-      screening_note: this.working.note.trim() || undefined,
+      level: this.working.level ?? (this.loaded.level ? "" : undefined),
+      design: this.working.design ?? (this.loaded.design ? "" : undefined),
+      screening_note: this.working.note.trim() || (this.loaded.note ? "" : undefined),
     };
   }
 
@@ -474,10 +477,11 @@ export class ScreeningView extends ItemView {
   };
 
   private setLevel(lvl: Level): void {
-    this.working.level = lvl;
+    const next = this.working.level === lvl ? undefined : lvl; // a second click clears the level
+    this.working.level = next;
     for (const { lvl: l, el } of this.levelChips) {
-      el.toggleClass("is-active", l === lvl);
-      el.setAttribute("aria-pressed", String(l === lvl));
+      el.toggleClass("is-active", l === next);
+      el.setAttribute("aria-pressed", String(l === next));
     }
   }
 }

@@ -9,7 +9,7 @@ import {
 } from "obsidian";
 import type { SettingDefinitionItem } from "obsidian";
 import type ScholarRagPlugin from "../main";
-import { DEFAULT_SETTINGS, isOpenRouter, EmbeddingProviderId, LLMProviderId, CiteStyle } from "./types";
+import { DEFAULT_SETTINGS, effective, originOf, isOpenRouter, EmbeddingProviderId, LLMProviderId, CiteStyle } from "./types";
 import { BUNDLED_STYLES } from "./cite/csl";
 import { LLMClient } from "./llm/client";
 import { bookmarkletUrl } from "./util/bookmarklet";
@@ -210,6 +210,7 @@ export class ScholarRagSettingTab extends PluginSettingTab {
         break;
       case "openaiApiKey":
         s.openaiApiKey = String(value).trim();
+        s.openaiKeyOrigin = originOf(effective(s, "openaiBaseUrl")); // the key is sent only to the base URL it was entered for
         break;
       case "llmRerank":
         s.llmRerank = value as boolean;
@@ -425,6 +426,7 @@ export class ScholarRagSettingTab extends PluginSettingTab {
       {
         name: "API key (OpenRouter or OpenAI)",
         aliases: ["API key", "OpenAI API key", "OpenRouter API key"],
+        desc: "Sent only to the base URL above. After changing the base URL, enter the key again.",
         visible: () => s.embeddingProvider === "openai" || s.llmProvider === "openai",
         render: (setting) => {
           setting.addText((t) => {
@@ -447,7 +449,7 @@ export class ScholarRagSettingTab extends PluginSettingTab {
           "per search and adds under a second.",
         () => isOpenRouter(s.openaiBaseUrl.trim() || DEFAULT_SETTINGS.openaiBaseUrl)
       ),
-      text("rerankModel", "Rerank model", undefined, DEFAULT_SETTINGS.rerankModel, undefined, () => s.hostedRerank),
+      text("rerankModel", "Rerank model", undefined, DEFAULT_SETTINGS.rerankModel, undefined, () => s.hostedRerank && isOpenRouter(s.openaiBaseUrl.trim() || DEFAULT_SETTINGS.openaiBaseUrl)),
       toggle(
         "translateQueries",
         "Translate non-English searches",

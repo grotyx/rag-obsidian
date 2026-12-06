@@ -171,13 +171,13 @@ export async function downloadOaPdf(plugin: ScholarRagPlugin): Promise<void> {
     // (`findPdfFile` would also find this very file via its citekey fallback, so check the link itself.)
     const link = resolvePdfLink(r.fm.pdf);
     if (!link || !plugin.app.metadataCache.getFirstLinkpathDest(link, r.file.path)) {
-      await plugin.app.fileManager.processFrontMatter(r.file, (fm: Record<string, unknown>) => (fm.pdf = `[[${safe}.pdf]]`));
+      await plugin.app.fileManager.processFrontMatter(r.file, (fm: Record<string, unknown>) => (fm.pdf = `[[${path}]]`));
     }
     new Notice(`A PDF already exists at ${path} — not overwritten`);
     return;
   }
   await plugin.app.vault.createBinary(path, res.buffer);
-  await plugin.app.fileManager.processFrontMatter(r.file, (fm: Record<string, unknown>) => (fm.pdf = `[[${safe}.pdf]]`));
+  await plugin.app.fileManager.processFrontMatter(r.file, (fm: Record<string, unknown>) => (fm.pdf = `[[${path}]]`));
   new Notice(`Saved PDFs/${safe}.pdf`);
   // Stash the text right away so the paper is searchable without a second command. Extraction
   // can still fail on malformed/scanned PDFs; the download stands either way, and "Index linked
@@ -257,7 +257,7 @@ export async function downloadOaPdfsAll(plugin: ScholarRagPlugin): Promise<void>
               if (!plugin.app.vault.getAbstractFileByPath(dir)) await plugin.app.vault.createFolder(dir).catch(() => {});
               await plugin.app.vault.createBinary(path, res.buffer);
               await plugin.app.fileManager.processFrontMatter(e.file, (fm: Record<string, unknown>) => {
-                fm.pdf = `[[${safe}.pdf]]`;
+                fm.pdf = `[[${path}]]`;
                 if (res.oaUrl) fm.oa_url = res.oaUrl;
                 if (res.oaPdf) fm.oa_pdf = res.oaPdf;
                 if (res.oaVersion) fm.oa_version = res.oaVersion;

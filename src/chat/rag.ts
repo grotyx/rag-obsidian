@@ -4,7 +4,7 @@ import { rerankHits, coupledCandidates, canHostedRerank, RERANK_POOL, CoupledLoo
 import { Library } from "../data/library";
 import { LLMClient, ChatMessage } from "../llm/client";
 import { formatCitation } from "../cite/format";
-import { ScholarRagSettings } from "../types";
+import { ScholarRagSettings, openaiKey } from "../types";
 import { historyAnchors, markDanglingAnchors } from "../cite/bibliography";
 
 /** A chat-history message; assistant turns may carry the citekeys (in [n] order)
@@ -59,7 +59,7 @@ export class RagChat {
     // The hosted cross-encoder (when on) reorders inside search(); the LLM reranker is the fallback path.
     // Hosted only when it can actually run (OpenRouter + key); otherwise the LLM reranker still applies.
     const hosted =
-      this.settings.hostedRerank && canHostedRerank(this.settings) && !!this.settings.openaiApiKey;
+      this.settings.hostedRerank && canHostedRerank(this.settings) && !!openaiKey(this.settings);
     const llmRerank = this.settings.llmRerank && !hosted;
     const pool = await this.index.search(query, filters, llmRerank ? k * RERANK_POOL : k, { rerank: hosted });
     let hits: SearchHit[];

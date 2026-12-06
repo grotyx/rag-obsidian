@@ -1201,6 +1201,8 @@ async function httpChecks(): Promise<void> {
       assert.equal(fs.statSync(info.discoveryPath).mode & 0o777, 0o600);
     }
     assert.equal(fs.statSync(info.bridgePath).isFile(), true);
+    const vst = fs.statSync(fs.realpathSync.native(vaultPath));
+    assert.equal(JSON.parse(fs.readFileSync(info.discoveryPath, "utf8")).vaultId, `${vst.dev}:${vst.ino}`, "the discovery file names the folder by device and inode");
     if (symlinksWork) {
       assert.equal(fs.lstatSync(info.bridgePath).isSymbolicLink(), false);
       assert.equal(fs.readFileSync(bridgeTarget, "utf8"), "do not overwrite");
@@ -1381,6 +1383,19 @@ async function bridgeRobustnessChecks(): Promise<void> {
       unavailable = await bridgeCall(bridgePath, vaultPath, { jsonrpc: "2.0", id: 3, method: "ping" });
       assert.match(unavailable.error?.message ?? "", /unavailable/, "a symlinked discovery file is not followed");
     }
+
+    // ── 0.11.8: two folders sharing one discovery hash (names differing only in Unicode form on Linux) ──
+    const st = fs.statSync(fs.realpathSync.native(vaultPath));
+    const plantId = (vaultId: string): void => {
+      fs.rmSync(discovery, { force: true });
+      fs.writeFileSync(discovery, JSON.stringify({ port, token: "t", vaultId }), { mode: 0o600 });
+    };
+    plantId(`${st.dev}:${st.ino + 1}`);
+    const other = await bridgeCall(bridgePath, vaultPath, { jsonrpc: "2.0", id: 4, method: "ping" });
+    assert.match(other.error?.message ?? "", /unavailable/, "a discovery file written for another folder is not used");
+    plantId(`${st.dev}:${st.ino}`);
+    const same = await bridgeCall(bridgePath, vaultPath, { jsonrpc: "2.0", id: 5, method: "ping" });
+    assert.equal(same.result?.text, text, "a discovery file for this very folder is used");
   } finally {
     await new Promise<void>((done) => server.close(() => done()));
     fs.rmSync(discovery, { force: true });

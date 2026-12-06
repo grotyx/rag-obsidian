@@ -162,7 +162,7 @@ export class RelatedView extends ItemView {
         const row = s4.createDiv({ cls: "srag-rel-row" });
         row.createSpan({ cls: "srag-rel-title", text: m.title });
         row.createSpan({ cls: "srag-rel-badge", text: `  ×${m.count}` });
-        activatable(row, () => this.plugin.safeOpenExternal(`https://openalex.org/${m.openalexId}`));
+        activatable(row, () => new AddReferenceModal(this.app, this.plugin, m.openalexId).open()); // same action as the map node
       }
     }).catch(() => {
       if (gen !== this.gen) return;

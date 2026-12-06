@@ -245,7 +245,8 @@ export class McpHttpServer {
     // created — the same visible path then hashes to two different discovery filenames on the
     // server side (here) and the bridge side (mcp-bridge.cjs), so the bridge can never find the
     // file this process just wrote. Normalize once, right after resolving the real path.
-    const vaultPath = (await fs.realpath(this.options.vaultPath)).normalize("NFC");
+    const realVault = await fs.realpath(this.options.vaultPath);
+    const vaultPath = realVault.normalize("NFC");
     const token = crypto.randomBytes(32).toString("hex");
     const tokenBuf = Buffer.from(token);
     let port = 0;
@@ -279,7 +280,12 @@ export class McpHttpServer {
     const key = crypto.createHash("sha256").update(vaultPath).digest("hex").slice(0, 24);
     const discoveryPath = pathApi.join(os.tmpdir(), `rag-obsidian-mcp-${key}.json`);
     const bridgePath = pathApi.join(this.options.pluginPath, "mcp-bridge.cjs");
-    const discovery = JSON.stringify({ port, token, pluginVersion: this.options.version, vaultPath, pid: process.pid });
+    // The hash above folds Unicode spellings together, so two different folders can share one
+    // discovery file (Linux keeps NFC and NFD names apart). The folder's device+inode tells them
+    // apart, and survives a path spelled differently on macOS: the bridge checks it.
+    const vst = await fs.stat(realVault);
+    const vaultId = vst.ino ? `${vst.dev ?? 0}:${vst.ino}` : undefined;
+    const discovery = JSON.stringify({ port, token, pluginVersion: this.options.version, vaultPath, vaultId, pid: process.pid });
     const replace = async (temp: string, target: string): Promise<void> => {
       // `target` sits at a predictable path (bridgePath is fixed; discoveryPath is a hash of the
       // vault path) in a shared location — a foreign-owned file or directory planted there before

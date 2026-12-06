@@ -154,7 +154,10 @@ export async function mergeDuplicateGroups(
       };
       const keeperOf = (loserPath: string) => {
         const k = keeperByLoser.get(loserPath)!;
-        return { basename: k.basename, path: k.path };
+        // Relative to the referring note: a bare basename could resolve to a same-named note beside it.
+        let linktext = metadataCache.fileToLinktext(k, file.path, true);
+        if (metadataCache.getFirstLinkpathDest(linktext, file.path)?.path !== k.path) linktext = k.path.replace(/\.md$/, "");
+        return { basename: k.basename, path: k.path, linktext };
       };
       let changed = false;
       await plugin.app.vault.process(file, (c) => {
