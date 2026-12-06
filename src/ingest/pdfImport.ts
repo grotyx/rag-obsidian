@@ -1,15 +1,23 @@
-import { App, Notice, TFile } from "obsidian";
+import { App, TFile } from "obsidian";
 import { ScholarRagSettings, CSLItem } from "../types";
 import { Library } from "../data/library";
 import { extractPdfText, findIdentifier, isNoticeHead, titleInHead } from "./pdf";
-import { appendStash, resolvePdfLink } from "./pdfStash";
+import { appendStash, hasStashedText, stashRange } from "./pdfStash";
+import { confirmModal } from "../ui/ConfirmModal";
 import { fetchMetadata } from "./metadata";
 import { LLMClient } from "../llm/client";
 import { arr, rec, str } from "../util/json";
 
 /** What an import produced: the note, its citekey, whether the note links THIS pdf, and whether
- *  a different PDF the note already had was kept (the incoming text is then not stashed). */
-export interface PdfImportResult { note: TFile; citekey: string; linked: boolean; keptOther: boolean }
+ *  a different PDF the note already had was kept (the incoming text is then not stashed;
+ *  `keptIndexed`: the kept PDF had no text yet, so its text was stashed instead). */
+export interface PdfImportResult { note: TFile; citekey: string; linked: boolean; keptOther: boolean; keptIndexed: boolean }
+
+/** `body` with its stash (if any) replaced by `text`: the stash must describe the PDF the note links. */
+export function replaceStash(body: string, text: string): string {
+  const r = stashRange(body);
+  return appendStash(r ? body.slice(0, r[0]) + body.slice(r[1]) : body, text);
+}
 
 /** Import a PDF: extract text → resolve metadata (by embedded DOI/arXiv, else LLM)
  *  → create a reference note → stash extracted text so the indexer embeds it. */
@@ -42,7 +50,12 @@ export class PdfImporter {
       }
     }
     if (!item) {
-      new Notice("No DOI or PMID found on the PDF's first page: sending its opening text to the configured language model to read the metadata.", 8000);
+      // The first 4,000 characters leave the machine for any provider but a local Ollama: ask first.
+      if (this.settings.llmProvider !== "ollama") {
+        const where = `${this.settings.llmProvider} / ${this.settings.llmModel}`;
+        const ok = await confirmModal(this.app, "Send PDF text to a language model?", `No DOI or PMID was found on the PDF's first page. To read its metadata, the first 4,000 characters of ${pdf.name} will be sent to ${where}.`, `Send to ${where}`);
+        if (!ok) throw new Error("no DOI or PMID found, and sending the text to the language model was declined");
+      }
       item = await this.llmExtract(text);
     }
     if (!item.title) item.title = pdf.basename;
@@ -59,24 +72,40 @@ export class PdfImporter {
     let citekey = "";
     let linked = false;
     let keptOther = false;
+    let sameFile = false; // the note already linked this very file: its stash already describes it
+    let kept = null as TFile | null;
     // Frontmatter first: processFrontMatter rewrites the file from its own copy, so a body
     // appended before it is silently dropped.
     await this.app.fileManager.processFrontMatter(note, (fm: Record<string, unknown>) => {
       citekey = typeof fm.citekey === "string" ? fm.citekey : "";
-      // Keep a PDF the note already links to (unless it is this very file).
-      const cur = resolvePdfLink(fm.pdf);
-      const other = cur ? this.app.metadataCache.getFirstLinkpathDest(cur, note.path) : null;
+      // Keep a PDF the note already has (unless it is this very file): the `pdf:` link, then the
+      // `PDFs/<citekey>.pdf` fallback every PDF command uses.
+      const other = this.library.pdfFile(fm.pdf, note.path, citekey);
       if (!other || other.path === pdf.path) {
+        sameFile = !!other;
         fm.pdf = `[[${pdf.path}]]`;
         linked = true;
       } else {
         keptOther = true;
+        kept = other;
       }
     });
     if (linked) onLinked?.();
-    // The stash must describe the PDF the note keeps, so a retained older PDF gets no new text.
-    if (!keptOther) await this.app.vault.process(note, (body) => appendStash(body, text));
-    return { citekey, linked, keptOther };
+    let keptIndexed = false;
+    if (linked) {
+      // The stash must describe the PDF the note links: a dangling link left the old file's text behind, so replace it.
+      await this.app.vault.process(note, (body) => (sameFile ? appendStash(body, text) : replaceStash(body, text)));
+    } else if (kept && !hasStashedText(await this.app.vault.cachedRead(note))) {
+      // A retained older PDF gets no new text, but it must not leave the note unsearchable.
+      try {
+        const keptText = (await extractPdfText(await this.app.vault.readBinary(kept))).text;
+        await this.app.vault.process(note, (body) => appendStash(body, keptText));
+        keptIndexed = true;
+      } catch (e) {
+        console.error("[Refwright] could not index the kept PDF", e);
+      }
+    }
+    return { citekey, linked, keptOther, keptIndexed };
   }
 
   private async llmExtract(text: string): Promise<CSLItem> {

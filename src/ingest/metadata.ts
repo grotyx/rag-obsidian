@@ -5,6 +5,7 @@ import { ncbiGate } from "./ncbi";
 import { decodeEntities } from "../cite/bibliography";
 import { resolveWork, type OAWork } from "../graph/openalex";
 import { str, rec, arr, text, optStr } from "../util/json";
+import { cleanUrlDoi } from "../util/bookmarklet";
 
 export type SourceId =
   | { kind: "doi"; value: string }
@@ -16,7 +17,7 @@ export type SourceId =
 /** Strip trailing sentence punctuation from a matched DOI (reference-list pastes like
  * "10.1038/xxx."), but keep a trailing ')' that balances an unmatched '(' (legacy SICI DOIs). */
 export function cleanDoi(doi: string): string {
-  let d = doi.replace(/[.,;:)\]]+$/, "").replace(/\.pdf$/i, "");
+  let d = doi.replace(/[.,;:)\]]+$/, "");
   const open = (d.match(/\(/g) || []).length;
   const close = (d.match(/\)/g) || []).length;
   if (open > close && doi[d.length] === ")") d += ")";
@@ -46,7 +47,11 @@ export function detectId(raw: string): SourceId {
 
   // DOI (also matches DOIs embedded in URLs)
   const doi = s.match(/10\.\d{4,9}\/[-._;()/:A-Z0-9]+/i);
-  if (doi) return { kind: "doi", value: cleanDoi(doi[0]) };
+  if (doi) {
+    // A page URL's route / `.pdf` is not part of the DOI; a DOI typed directly (or a doi.org link) is kept whole.
+    const fromPage = /^https?:\/\//i.test(s) && !/^https?:\/\/(?:dx\.)?doi\.org\//i.test(s);
+    return { kind: "doi", value: fromPage ? cleanUrlDoi(cleanDoi(doi[0])) : cleanDoi(doi[0]) };
+  }
 
   // PMID
   if (/^pmid:?\s*\d+$/i.test(s)) return { kind: "pmid", value: s.replace(/\D/g, "") };

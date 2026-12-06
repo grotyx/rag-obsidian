@@ -29,6 +29,7 @@ interface SearchRun {
   total: number;
   pmids: string[];
   next: number; // raw esearch offset of the next page (dropped hits must not shift it)
+  exhausted?: boolean; // a page came back empty: stop offering more, `total` stays the source total
   size: number; // page size this run uses
   date: string; // ISO timestamp
   from?: string; // the year filter and sort this run used — "Load more" repeats them
@@ -224,7 +225,7 @@ export class PubmedSearchModal extends Modal {
       const hits = await this.fetchPage(run);
       this.renderRows(hits);
       // An empty page means the result set shifted or ended: stop offering more.
-      if (!hits.length) run.total = run.next;
+      if (!hits.length) run.exhausted = true;
     } catch (e) {
       console.error("[Refwright] PubMed load more failed", e);
       new Notice(`Load more failed: ${errMsg(e)}`);
@@ -239,7 +240,7 @@ export class PubmedSearchModal extends Modal {
     const run = this.searched;
     if (!run) return;
     this.countEl?.setText(`Showing ${this.rows.length} of ${run.total} results`);
-    this.moreBtn?.buttonEl.toggle(run.next < run.total);
+    this.moreBtn?.buttonEl.toggle(!run.exhausted && run.next < run.total);
     this.moreBtn?.setDisabled(false);
   }
 

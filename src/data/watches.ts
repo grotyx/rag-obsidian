@@ -22,7 +22,7 @@ export interface WatchResult {
   records: WatchRecord[];
   error?: string;
   truncated?: { shown: number; total: number };
-  /** Citing watches: every OpenAlex id fetched this check (to merge into `Watch.seen`). */
+  /** Every id fetched this check (citing: OpenAlex ids, PubMed: PMIDs), to merge into `Watch.seen`. */
   fetchedIds?: string[];
 }
 
@@ -62,7 +62,12 @@ export async function collectPages<T>(
     const p = await page(offset);
     total = p.total;
     items.push(...p.items);
-    if (!p.items.length || offset + size >= total) return { items, total, truncated: false };
+    // An empty page while the source says more remain is a hole, not the end: report it as
+    // incomplete so lastChecked holds. A page that is only a few records short (an ESummary record
+    // that did not parse, e.g. a withdrawn PMID) is accepted — treating it as a hole would freeze
+    // the watch for good, since that record never parses. ponytail: per-record shortfall not tracked.
+    if (p.items.length === 0 && total > offset) return { items, total, truncated: true };
+    if (offset + size >= total) return { items, total, truncated: false };
   }
   truncated = true;
   return { items, total, truncated };
@@ -112,7 +117,7 @@ export function newRecords(records: WatchRecord[], known: (r: WatchRecord) => bo
     const keys = [r.pmid && `pmid:${r.pmid}`, r.doi && `doi:${r.doi.toLowerCase()}`, r.openalexId && `oa:${r.openalexId}`].filter((k): k is string => !!k);
     const t = r.title.length > 12 ? r.title.toLowerCase() : "";
     const prior = (t && titles.get(t)) || [];
-    if (keys.some((k) => seen.has(k)) || prior.some((p) => !differ(p.pmid, r.pmid) && !differ(p.doi, r.doi)) || known(r)) return false;
+    if (keys.some((k) => seen.has(k)) || prior.some((p) => !differ(p.pmid, r.pmid) && !differ(p.doi, r.doi) && !differ(p.openalexId, r.openalexId)) || known(r)) return false;
     keys.forEach((k) => seen.add(k));
     if (t) titles.set(t, [...prior, r]);
     return true;
@@ -141,7 +146,8 @@ function recordLine(r: WatchRecord): string {
 
 /** One `##` section per watch: its new records, "nothing new", or the failure. */
 export function watchSection(r: WatchResult): string {
-  const head = `## ${r.watch.label} (${r.watch.kind === "pubmed" ? "PubMed" : "citing"}, since ${r.watch.lastChecked})`;
+  const since = r.watch.kind === "pubmed" ? `since ${r.watch.lastChecked}` : `since ${r.watch.lastChecked}, citations looked up from ${shiftDate(r.watch.lastChecked, -CITING_LOOKBACK_DAYS)}`;
+  const head = `## ${r.watch.label} (${r.watch.kind === "pubmed" ? "PubMed" : "citing"}, ${since})`;
   if (r.error !== undefined) return `${head}\n\nCheck failed: ${r.error}. It will be retried next time.\n`;
   const warn = r.truncated
     ? `\n(showing ${r.truncated.shown} of ${r.truncated.total}) The rest was not fetched, so this watch keeps its start date. Narrow the query to see all of it.\n`
@@ -163,7 +169,15 @@ export async function runWatch(w: Watch, today: string, deps: WatchDeps): Promis
     if (w.kind === "pubmed") {
       if (!w.query?.trim()) throw new Error("the watch has no query");
       const f = await deps.pubmed(w.query, w.lastChecked, today);
-      return { watch, records: f.items.map(recordFromItem), truncated: f.truncated ? { shown: f.items.length, total: f.total } : undefined };
+      const all = f.items.map(recordFromItem);
+      // A truncated watch keeps lastChecked, so the next check re-fetches the same newest records: skip the ones already listed.
+      const seen = new Set(arr(w.seen).map(str));
+      return {
+        watch,
+        records: all.filter((r) => !r.pmid || !seen.has(r.pmid)),
+        truncated: f.truncated ? { shown: f.items.length, total: f.total } : undefined,
+        fetchedIds: all.flatMap((r) => (r.pmid ? [r.pmid] : [])),
+      };
     }
     if (!w.openalexId) throw new Error("the watch has no OpenAlex id");
     const f = await deps.citing(w.openalexId, shiftDate(w.lastChecked, -CITING_LOOKBACK_DAYS));

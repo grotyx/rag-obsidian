@@ -145,7 +145,8 @@ import { backfillSummaries, hasStashHeading, hasSummaryHeading } from "../src/co
 import { MIN_TAGS } from "../src/ingest/pubmedSearch";
 import type { CSLItem, Watch } from "../src/types";
 import { captureId, uniquePath } from "../src/util/capture";
-import { bookmarkletUrl, findPaperId } from "../src/util/bookmarklet";
+import { bookmarkletUrl, findPaperId, cleanUrlDoi } from "../src/util/bookmarklet";
+import { replaceStash } from "../src/ingest/pdfImport";
 import { newRecords, watchSection, recordFromItem, addLink, digestNote, runWatch, validWatches, WatchDeps, WatchResult, collectPages, mergeSeen, shiftDate, SEEN_CAP } from "../src/data/watches";
 import { searchLogNote, suffixedPath, parseSearchLog, searchLogTotals, countedSearchLogs } from "../src/data/searchLog";
 
@@ -4461,7 +4462,7 @@ check(
   check(captureId("https://arxiv.org/html/2005.11401v2") === "arxiv:2005.11401", "captureId: arxiv html URL");
   check(captureId("https://link.springer.com/content/pdf/10.1007/s00586-024-08123-4.pdf?saml=" + "x".repeat(400)) === "10.1007/s00586-024-08123-4", "captureId: the 300-char cap applies after cleaning");
   check(captureId("https://doi.org/10.1016/S0140-6736%2824%2900123-4") === "10.1016/S0140-6736(24)00123-4", "captureId: percent-encoded URL decoded");
-  check(cleanDoi("10.1007/s00586-024-08123-4.pdf") === "10.1007/s00586-024-08123-4" && detectId("https://x.org/10.1000/abc.PDF").value === "10.1000/abc", "cleanDoi / detectId: trailing .pdf stripped");
+  check(detectId("https://x.org/10.1000/abc.PDF").value === "10.1000/abc" && detectId("https://x.org/doi/10.1000/abc/full").value === "10.1000/abc", "detectId: a page URL's .pdf / route suffix is stripped");
   check(detectId("https://arxiv.org/html/2005.11401v2").kind === "arxiv", "detectId: arxiv.org/html");
 
   const sum = importSummary(3, 1, [{ pos: 2, title: "Bad one", reason: "disk full" }]);
@@ -5244,6 +5245,64 @@ check(
     const unsum = `---\ncitekey: p2024\n---\n\n# T\n\n## Notes\n\n${STASH_MARKER}\n\nStash text for the summary.\n`;
     const bs = await runBf({ content: unsum, fm: { citekey: "p2024", title: "T", tags: Array.from({ length: MIN_TAGS }, (_, i) => `t${i}`) } });
     check(bs.writes.process === 1 && bs.writes.frontmatter === 0 && bs.header.summary_source === "pdf-fulltext" && bs.header.summary_model === DEFAULT_SETTINGS.llmModel && bs.content.includes("model text"), `backfill: summary, provenance and tags in one vault.process, no separate frontmatter write (${JSON.stringify([bs.writes, bs.header.summary_source])})`);
+  }
+
+  // ── 0.11.8 r2 watches-import ──
+  {
+    // watch paging: a hole is incomplete, never the end
+    const hole = await collectPages(async (o) => ({ items: o === 0 ? Array.from({ length: 200 }, (_, i) => i) : [], total: 450 }));
+    check(hole.truncated && hole.items.length === 200 && hole.total === 450, "collectPages: an empty page while the total says more is incomplete, not done");
+    const shortLast = await collectPages(async (o) => ({ items: Array.from({ length: o === 400 ? 30 : 200 }, (_, i) => i), total: 450 }));
+    check(!shortLast.truncated && shortLast.items.length === 430, "collectPages: a page a few records short (an unparsable record) is accepted, so the watch can advance");
+    const okAll = await collectPages(async (o) => ({ items: Array.from({ length: Math.min(200, 450 - o) }, (_, i) => i), total: 450 }));
+    check(!okAll.truncated && okAll.items.length === 450, "collectPages: a full run is still complete");
+
+    // PubMed watches: seen PMIDs keep a truncated watch from re-listing the same records
+    const pitem = (pmid: string): CSLItem => ({ type: "article-journal", title: `Paper ${pmid} on spine`, PMID: pmid });
+    const pw: Watch = { id: "p", kind: "pubmed", label: "P", query: "q", lastChecked: "2026-11-01", seen: ["1"] };
+    const pdeps: WatchDeps = {
+      pubmed: async () => ({ items: [pitem("1"), pitem("2")], total: 1500, truncated: true }),
+      citing: async () => ({ items: [], total: 0, truncated: false }),
+    };
+    const pr = await runWatch(pw, "2026-11-26", pdeps);
+    check(pr.records.map((r) => r.pmid).join() === "2" && pr.fetchedIds?.join() === "1,2" && !!pr.truncated, "runWatch: pubmed watch skips PMIDs already shown and reports every fetched PMID");
+
+    // citing digest header states the real lookback
+    const hd = watchSection({ watch: { kind: "cites", label: "C", lastChecked: "2026-11-01" }, records: [] });
+    check(hd.includes("since 2026-11-01, citations looked up from 2026-08-03"), "watchSection: citing header names the lookback start");
+    check(watchSection({ watch: { kind: "pubmed", label: "P", lastChecked: "2026-11-01" }, records: [] }).includes("PubMed, since 2026-11-01)"), "watchSection: pubmed header unchanged");
+
+    // dedup: distinct OpenAlex ids are distinct papers whatever the title
+    const oa = newRecords([{ title: "Letter to the Editor", openalexId: "W1" }, { title: "Letter to the Editor", openalexId: "W2" }, { title: "Letter to the Editor", openalexId: "W1" }], () => false);
+    check(oa.map((r) => r.openalexId).join() === "W1,W2", "newRecords: same title with different OpenAlex ids are kept, the same id still dropped");
+
+    // PDF import: a stash is replaced with the incoming PDF's text, user sections below survive
+    const stashed = "# T\n\n## Full text (extracted)\n\nOLD EDITION TEXT\n\n## Notes\n\nmine\n";
+    const rep = replaceStash(stashed, "NEW EDITION TEXT");
+    check(rep.includes("NEW EDITION TEXT") && !rep.includes("OLD EDITION TEXT") && rep.includes("## Notes\n\nmine") && (rep.match(/## Full text \(extracted\)/g) ?? []).length === 1, "replaceStash: old stash swapped for the new text, other sections kept");
+    check(replaceStash("# T\n", "X").includes("## Full text (extracted)\n\nX"), "replaceStash: a note without a stash gets one");
+
+    // capture: a registered DOI may end in .pdf; only URL-derived candidates are shortened
+    check(cleanDoi("10.1000/abc.pdf") === "10.1000/abc.pdf" && detectId("10.1000/abc.pdf").value === "10.1000/abc.pdf" && captureId("10.1000/abc.pdf") === "10.1000/abc.pdf", "bare DOI ending in .pdf is kept whole");
+    check(detectId("https://doi.org/10.1000/abc.pdf").value === "10.1000/abc.pdf", "doi.org link keeps the DOI whole");
+    check(cleanUrlDoi("10.1000/abc.full.pdf") === "10.1000/abc" && cleanUrlDoi("10.1000/abc/epdf") === "10.1000/abc", "cleanUrlDoi: route and .pdf stripped");
+    const longQ = "x".repeat(350);
+    check(captureId("https://proxy.edu/10.1000/ab%E0%A4%A?saml=" + longQ) === "10.1000/ab" && captureId("https://proxy.edu/10.1000/ab%E0%A4%A#" + longQ) === "10.1000/ab", "captureId: malformed percent-encoding still drops ?query and #fragment");
+    check(captureId("https://proxy.edu/%E0%A4%A/login?next=10.1000/zzz") === null && captureId("https://proxy.edu/%E0%A4%A/10.1000/abc#10.1000/zzz") === "10.1000/abc", "captureId: with malformed percent-encoding the query and fragment are still not scanned for a DOI");
+    const noMeta = { querySelectorAll: () => [] };
+    const urls = [
+      "https://onlinelibrary.wiley.com/doi/10.1002/jor.25712/full",
+      "https://x.org/doi/10.1002/jor.25712/epdf?x=1",
+      "https://link.springer.com/content/pdf/10.1007/s00586-024-08123-4.pdf",
+      "https://doi.org/10.1016/S0140-6736%2824%2900123-4?utm=1#top",
+      "https://pubmed.ncbi.nlm.nih.gov/38021704/",
+      "https://arxiv.org/abs/2005.11401v3",
+    ];
+    check(urls.every((u) => captureId(u) === findPaperId(noMeta, { href: u })), `captureId and the bookmarklet agree on page URLs (${urls.map((u) => `${captureId(u)}|${findPaperId(noMeta, { href: u })}`).join(" ; ")})`);
+    const runBm = new Function("document", "location", "alert", `return ${bookmarkletUrl().replace(/^javascript:/, "")}`);
+    const bmLoc = { href: "https://onlinelibrary.wiley.com/doi/10.1002/jor.25712/full" };
+    runBm({ querySelectorAll: () => [] }, bmLoc, () => {});
+    check(bmLoc.href === "obsidian://refwright-add?id=" + encodeURIComponent("10.1002/jor.25712"), "serialized bookmarklet strips the route with the shared cleanUrlDoi");
   }
 
 console.log(`unit: all ${passed} assertions passed`);

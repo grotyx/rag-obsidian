@@ -92,7 +92,7 @@ export async function checkWatches(plugin: ScholarRagPlugin): Promise<void> {
       if (!res) return; // cancelled before it started
       if (res.error === undefined) {
         ok.set(watches[i].id, res);
-        res.records = newRecords(res.records, (r) => !!plugin.library.findDuplicate({ type: "article-journal", title: r.title, DOI: r.doi, PMID: r.pmid }));
+        res.records = newRecords(res.records, (r) => !!plugin.library.findDuplicate({ type: "article-journal", title: r.title, DOI: r.doi, PMID: r.pmid, openalex_id: r.openalexId }));
       }
       results.push(res);
     });

@@ -9,7 +9,8 @@ export function captureId(raw: unknown): string | null {
   let s = raw.replace(/[\u0000-\u001f\u007f]/g, "").trim();
   if (!s || s.length > 4000) return null; // generous cap on the raw link; the 300 cap applies to the cleaned id below
   if (/^https?:/i.test(s)) {
-    try { s = decodeURIComponent(s.replace(/[?#].*$/, "")); } catch { /* keep it encoded */ }
+    s = s.replace(/[?#].*$/, ""); // before decoding: malformed %-encoding must not keep the query
+    try { s = decodeURIComponent(s); } catch { /* keep it encoded */ }
   }
   const id = detectId(s);
   let out: string | null;
