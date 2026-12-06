@@ -2936,7 +2936,7 @@ async function main() {
           const files = new Map<string, { f: TFile; fm: Record<string, unknown>; body: string }>();
           const entries = ["a2020", "b2020", "c2020"].map((citekey) => {
             const f = new TFile(`References/${citekey}.md`);
-            files.set(f.path, { f, fm: {}, body: "# T\n" });
+            files.set(f.path, { f, fm: {}, body: `---\ncitekey: ${citekey}\n---\n# T\n` });
             return { citekey, file: f, item: { title: citekey, abstract: "abs", tags } };
           });
           const span = () => ({ setAttr: () => undefined, setText: () => undefined, remove: () => undefined, onclick: null as unknown });
@@ -2965,17 +2965,17 @@ async function main() {
           await backfillSummaries(plugin);
           return files;
         };
-        const f1 = await run("b2020", null);
+        // 0.11.8: summary, provenance and tags are written in one vault.process (frontmatter lives in
+        // the content), so a failed write leaves that note untouched and never half-labelled.
+        const f1 = await run(null, "b2020");
+        const body = (k: string) => f1.get(`References/${k}.md`)!.body;
         ok(
-          f1.get("References/a2020.md")!.body.includes("## Summary") && f1.get("References/c2020.md")!.body.includes("## Summary") && !f1.get("References/b2020.md")!.body.includes("## Summary"),
+          body("a2020").includes("## Summary") && body("c2020").includes("## Summary") && !body("b2020").includes("## Summary"),
           "backfill: a note whose write fails does not stop the notes after it"
         );
-        const f2 = await run(null, "c2020");
         ok(
-          f2.get("References/a2020.md")!.fm.summary_source === "pubmed-abstract" &&
-            f2.get("References/c2020.md")!.fm.summary_source === undefined &&
-            f2.get("References/c2020.md")!.fm.summary_model === undefined,
-          `backfill: a failed body write takes summary_source back (${JSON.stringify(f2.get("References/c2020.md")!.fm)})`
+          /summary_source: stored-abstract/.test(body("a2020")) && !/summary_source/.test(body("b2020")),
+          `backfill: provenance lands with the summary in the one write, and not at all when it fails (${JSON.stringify(body("b2020"))})`
         );
       } finally {
         bfSrv.close();

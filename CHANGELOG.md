@@ -6,6 +6,40 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions
 
 ## [Unreleased]
 
+## [0.11.8] — 2026-12-06
+
+Fixes from two external reviews of 0.11.7 and three code reviews of the fixes.
+
+### Fixed — data safety
+- **"Update bibliography" no longer deletes an appendix** placed directly after `## References` (and notes with Windows line endings now split correctly).
+- **Compile manuscript and Export library no longer overwrite your edits.** The file is refreshed in place only while it still holds exactly what Refwright last wrote; if you (or another app) edited it, the new output goes to `name (2).ext`.
+- At start-up the index no longer drops references whose notes Obsidian has not finished reading (which cost a re-embed), and the Library pane fills in once reading finishes.
+- A damaged index file no longer leaves a half-loaded index; large indexes load one part at a time with less memory. A failed "Keep the index outside the vault" move no longer deletes another computer's index, and the setting rolls back with a message if the local folder cannot be found.
+- Re-summarizing keeps a summary you edited while the model was working, and writes summary and labels together. "Summarize and tag" now uses extracted PDF text, so PDF-imported notes get summaries and tags.
+- Claude Code / Codex `save_reference_summary` no longer breaks the note's properties when a label was wrapped over several lines.
+- Merging duplicates rewrites links so they still point at the kept note when another note has the same name, and keeps a "verified" stamp from the merged-away copy.
+
+### Fixed — evidence and citations
+- **Exclude retracted** now also applies to chat answers with re-ranking, "Suggest citations" and `search_findings`.
+- **Included only / Design filters** are applied before results are cut, so they no longer come back empty when a matching paper exists.
+- The verbatim-quote check is case- and sign-sensitive ("5 mM" ≠ "5 mm", "−0.5" ≠ "0.5"). **Verify findings** marks a finding found only on an exact match; a near match shows "Possible match on p. N — wording differs" with the source text beside it and no Mark verified. "Open at page" opens the PDF beside the note. MCP clients can no longer set `verified`.
+- The extracted-PDF-text section now ends at the next heading, so your own notes below it are never treated as paper text.
+- Chat: `[1, 3]` and `[1–3]` citations are kept when saving as a note; number ranges in prose such as `[0-10]` are left alone; sources the answer cited are listed first ("Also retrieved" for the rest). Typing Korean/Japanese no longer sends on the Enter that confirms a character, and a failed question stays in the box.
+- `@` autocomplete inside `[@a; …` inserts `@key` without extra brackets, and `-@` works.
+- Word export / Compile name any citekeys that could not be found.
+
+### Fixed — watches, capture and import
+- Literature watches page through up to 1,000 new results, never move their date past results they could not fetch, look 90 days back for late-indexed citing papers without repeating ones already shown, and a new watch's first check covers the last 14 days.
+- The bookmarklet prefers the PMID on PubMed pages, reads DOIs from publisher URLs with `/full`, `.pdf`, query strings or percent-encoding, and handles arXiv HTML pages.
+- Importing several PDFs at once works (picker and drag-and-drop). After an import from your computer the `pdf:` link follows the renamed file. A note that already has a different PDF keeps it (and its text); a broken link is replaced together with its text.
+- Before a PDF without DOI/PMID is sent to a hosted model to read its title page, Refwright asks first.
+- PubMed records without an abstract no longer get author affiliations saved as the abstract.
+
+### Security
+- A Codex/OpenCode path set in settings must be absolute (a relative path could run a program inside the vault); the configured path itself is run, so Volta/nvm installs keep working.
+- The OpenAI-compatible API key is only sent to the base URL it was saved for. After changing the base URL, re-enter the key.
+- The MCP bridge checks that it is talking to this vault's server.
+
 ## [0.11.7] — 2026-11-26
 
 ### Added
