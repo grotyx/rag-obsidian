@@ -48,6 +48,7 @@ export class LibraryView extends ItemView {
   async onOpen(): Promise<void> {
     this.render();
     this.registerEvent(this.app.metadataCache.on("changed", (f) => this.onFileEvent(f.path)));
+    this.registerEvent(this.app.metadataCache.on("resolved", () => this.refresh())); // cold start: the first list came from a half-parsed vault
     this.registerEvent(this.app.vault.on("delete", (f) => this.onFileEvent(f.path)));
     this.registerEvent(this.app.vault.on("rename", (f, oldPath) => this.onFileEvent(f.path, oldPath)));
   }

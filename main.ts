@@ -85,6 +85,7 @@ export default class ScholarRagPlugin extends Plugin {
     this.library = new Library(this.app, this.settings);
     this.indexManager = new IndexManager(this.app, this.library, this.settings, pluginDir);
     this.indexManager.notify = (message) => new Notice(message, 10000);
+    this.indexManager.metadataReady = () => this.whenMetadataResolved();
     // Non-English searches → English before embedding (search pane and chat; MCP opts out).
     this.indexManager.translator = (query) =>
       new LLMClient(this.settings).chat(
@@ -518,6 +519,14 @@ export default class ScholarRagPlugin extends Plugin {
         } else void this.refreshCitations(file.path); // style or numbering in this note may have changed
       })
     );
+    // Cold start: notes parsed after the first scan raise `resolved`, not `changed`; whatever the library
+    // cached from the half-parsed vault (entry list, identifier map, citekey paths) is stale by then.
+    this.registerEvent(
+      this.app.metadataCache.on("resolved", () => {
+        this.library.invalidateKeyCache();
+        this.citeCache.clear();
+      })
+    );
     this.registerEvent(
       this.app.vault.on("delete", (file: TAbstractFile) => {
         void this.indexManager.removeFile(file.path);
@@ -925,20 +934,30 @@ export default class ScholarRagPlugin extends Plugin {
     return true;
   }
 
+  /** `resolved` is not in the typings; only an explicit false means "still parsing". */
+  private metadataResolved(): boolean {
+    return (this.app.metadataCache as unknown as { resolved?: boolean }).resolved !== false;
+  }
+
+  /** Resolves once Obsidian has parsed every note's frontmatter (immediately when it already has). */
+  private whenMetadataResolved(): Promise<void> {
+    if (this.metadataResolved()) return Promise.resolve();
+    const mc = this.app.metadataCache;
+    return new Promise<void>((done) => {
+      const ref = mc.on("resolved", () => {
+        mc.offref(ref);
+        done();
+      });
+      this.registerEvent(ref);
+    });
+  }
+
   /** First run of 0.10.1+: keep the tools on for a library that already screens, off otherwise. */
   private async initReviewTools(): Promise<void> {
     if (this.settings.reviewTools !== undefined) return;
     // entries() reads the metadata cache: before it has resolved, a screening library looks empty.
-    // `resolved` is not in the typings; only an explicit false means "still parsing".
-    const mc = this.app.metadataCache;
-    if ((mc as unknown as { resolved?: boolean }).resolved === false) {
-      await new Promise<void>((done) => {
-        const ref = mc.on("resolved", () => {
-          mc.offref(ref);
-          done();
-        });
-        this.registerEvent(ref);
-      });
+    if (!this.metadataResolved()) {
+      await this.whenMetadataResolved();
       if (this.settings.reviewTools !== undefined) return;
     }
     this.settings.reviewTools = this.library

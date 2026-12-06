@@ -8,6 +8,7 @@ import { buildExpander, expandedTerm, Expander, Expansion, isForeignQuery, parse
 import { MeshThesaurus, MeshAddOptions } from "./thesaurus";
 import { mapPool } from "../util/pool";
 import { tagsOf, text } from "../util/json";
+import { splitNote } from "../data/merge";
 import { FileIO, INDEX_FILE_RE, NodeFileIO, localIndexDir, staleIndexFiles } from "./localFiles";
 
 import {
@@ -126,11 +127,14 @@ export class IndexManager {
   /** Where the index currently lives, based on `settings.indexLocal` (desktop only). */
   private async resolveLocation(): Promise<{ io: FileIO; dir: string }> {
     if (this.settings.indexLocal && Platform.isDesktopApp) {
+      // Chosen explicitly: failing loudly beats quietly writing into the vault while the setting says
+      // the index lives on this computer (a failed move rolls the setting back, a failed start says why).
+      const base = (this.app.vault.adapter as { getBasePath?: () => string }).getBasePath?.();
+      if (typeof base !== "string") throw new Error("could not resolve the local index folder (this vault has no base path)");
       try {
-        const base = (this.app.vault.adapter as { getBasePath?: () => string }).getBasePath?.();
-        if (typeof base === "string") return { io: new NodeFileIO(), dir: await localIndexDir(base) };
+        return { io: new NodeFileIO(), dir: await localIndexDir(base) };
       } catch (e) {
-        console.error("[Refwright] could not resolve local index dir — using vault storage", e);
+        throw new Error(`could not resolve the local index folder (${e instanceof Error ? e.message : String(e)})`);
       }
     }
     return { io: this.app.vault.adapter, dir: this.vaultDir };
@@ -164,21 +168,36 @@ export class IndexManager {
     this.dir = next.dir;
     this.setPaths();
     if (this.store.ready) {
+      const gensBefore = new Set(this.ownGens);
       try {
         await this.persistNow();
       } catch (e) {
-        // The old copy is still whole: keep using it, and drop what the failed write left behind.
+        // The old copy is still whole: keep using it, and drop only what the failed write created. The
+        // destination may already hold another computer's index; that one is not ours to delete.
         const failed = { io: this.io, dir: this.dir };
         this.io = oldIO;
         this.dir = oldDir;
         this.setPaths();
-        await this.clearPersistedAt(failed.io, failed.dir).catch(() => undefined);
+        const mine = new Set([...this.ownGens].filter((g) => !gensBefore.has(g)));
+        await this.removeGenerations(failed.io, failed.dir, mine).catch(() => undefined);
+        for (const g of mine) this.ownGens.delete(g);
         throw e;
       }
       // The new generation is committed: the move happened. Leftovers of the old location (a file a sync
       // client holds open) are only litter, and failing the move over them would point the setting back
       // at a location with no index.
       await this.clearPersistedAt(oldIO, oldDir).catch((e) => console.warn("[Refwright] could not clear the old index location", e));
+    }
+  }
+
+  /** Delete the files of exactly these generations (a failed move's half-written copy). A half-staged
+   *  `meta.json.tmp` is left: it may be another computer's commit in flight. */
+  private async removeGenerations(io: FileIO, dir: string, gens: Set<string>): Promise<void> {
+    if (!gens.size || !(await io.exists(dir))) return;
+    for (const p of (await io.list(dir)).files) {
+      const name = p.slice(p.lastIndexOf("/") + 1);
+      const gen = INDEX_FILE_RE.exec(name)?.[3];
+      if (gen !== undefined && gens.has(gen)) await io.remove(`${dir}/${name}`);
     }
   }
 
@@ -227,6 +246,9 @@ export class IndexManager {
     return run;
   }
 
+  /** Set by the plugin: resolves once Obsidian has parsed the vault's frontmatter (cold start). */
+  metadataReady: (() => Promise<void>) | null = null;
+
   /** Set when the last `restore()` failed — main.ts surfaces it instead of staying silent. */
   restoreError: string | null = null;
 
@@ -274,6 +296,7 @@ export class IndexManager {
         try { await this.io.rename(metaFile, this.metaPath); } catch (e) { console.warn("[Refwright] could not promote meta.json.tmp", e); }
       }
       console.debug(`[Refwright] index restored: ${this.store.count} chunks`);
+      await this.metadataReady?.(); // reconcile reads notes through the metadata cache
       await this.reconcileNow().catch((e) => console.warn("[Refwright] could not reconcile the index with the vault", e));
     } catch (e) {
       console.error("[Refwright] failed to restore index", e);
@@ -327,13 +350,15 @@ export class IndexManager {
   }
 
   private async readChunks(file: TFile): Promise<Chunk[]> {
-    const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
-    if (!fm || !fm.citekey) return [];
     const content = await this.app.vault.read(file);
+    // Right after start-up the metadata cache may not have parsed this note yet: an empty answer would
+    // read as "citekey removed" and delete its (paid-for) chunks, so parse the note itself instead.
+    const fm: Record<string, unknown> | undefined = this.app.metadataCache.getFileCache(file)?.frontmatter ?? splitNote(content)?.fm;
+    if (!fm || !fm.citekey) return [];
     return chunkReference(
       {
-        citekey: String(fm.citekey),
-        title: String(fm.title ?? file.basename),
+        citekey: text(fm.citekey),
+        title: text(fm.title) || file.basename,
         year: yearFromIssued(fm.issued),
         tags: tagsOf(fm.tags),
         authors: authorNames(fm.author),
@@ -358,15 +383,19 @@ export class IndexManager {
   rebuild(onProgress?: (done: number, total: number) => void, opts?: { fresh?: boolean }): Promise<number> {
     // Set synchronously, before the job waits in the queue: a second request while one is pending
     // or running joins it instead of queueing another paid rebuild (its opts are ignored).
-    if (this.pendingRebuild) return this.pendingRebuild;
+    // A fresh request does not join a pending update (it would be dropped): it queues behind it.
+    const fresh = !!opts?.fresh;
+    if (this.pendingRebuild && (!fresh || this.pendingFresh)) return this.pendingRebuild;
     const p = this.serialized(() => this.rebuildNow(onProgress, opts));
     this.pendingRebuild = p;
-    const clear = () => { if (this.pendingRebuild === p) this.pendingRebuild = null; };
+    this.pendingFresh = fresh;
+    const clear = () => { if (this.pendingRebuild === p) { this.pendingRebuild = null; this.pendingFresh = false; } };
     p.then(clear, clear);
     return p;
   }
 
   private pendingRebuild: Promise<number> | null = null;
+  private pendingFresh = false;
   /** True from the moment a rebuild is requested until it settles (`rebuilding` starts only when its job runs). */
   get rebuildPending(): boolean {
     return this.pendingRebuild !== null;
@@ -792,19 +821,19 @@ export class IndexManager {
     // The translation and embedding awaits above can span a rebuild starting or the store being reset.
     if (this.rebuilding) throw new Error("The search index is being rebuilt — search again when it finishes.");
     if (!this.store.ready) throw new Error("Index not built yet — run “Update search index”.");
-    // included / design / retracted live in each note's frontmatter, not in the index rows, so they are
-    // checked per citekey below; over-fetch more so a strict filter still leaves k references.
-    const byNote = needsReference(filters);
-    let hits = await this.store.search(vec, term, want * OVERFETCH * (byNote ? 4 : 1), filters);
-    if (opts.eligible || byNote) {
+    // included / design / retracted live in each note's frontmatter, not in the index rows: decide them
+    // per indexed reference first and hand the store the allowed set, so they narrow the candidates
+    // before scoring instead of thinning a slice the ineligible papers may have filled.
+    let allowedKeys: Set<string> | undefined;
+    if (needsReference(filters)) {
+      allowedKeys = new Set(this.store.citekeys().filter((ck) => referenceAllowed(filters, this.library.getItem(ck))));
+    }
+    let hits = await this.store.search(vec, term, want * OVERFETCH, filters, allowedKeys);
+    if (opts.eligible) {
       const ok = new Map<string, boolean>();
       const keep: typeof hits = [];
       for (const h of hits) {
-        if (!ok.has(h.citekey)) {
-          ok.set(h.citekey,
-            (!byNote || referenceAllowed(filters, this.library.getItem(h.citekey))) &&
-            (!opts.eligible || await opts.eligible(h.citekey)));
-        }
+        if (!ok.has(h.citekey)) ok.set(h.citekey, await opts.eligible(h.citekey));
         if (ok.get(h.citekey)) keep.push(h);
       }
       hits = keep;

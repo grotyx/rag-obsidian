@@ -170,6 +170,7 @@ export class VectorStore {
   reset(): void {
     this.ti = null;
     this.clearBank();
+    this.byKey = null;
     this.dim = 0;
     this.modelId = "";
     this.endpoint = "";
@@ -313,6 +314,11 @@ export class VectorStore {
     this.byKey?.delete(citekey);
   }
 
+  /** Citekeys with chunks in the index. */
+  citekeys(): string[] {
+    return Object.keys(this.chunkIds);
+  }
+
   /** Note paths currently holding this citekey's chunks (empty for a key the index has never seen). */
   pathsOf(citekey: string): string[] {
     if (!this.byKey) {
@@ -372,14 +378,24 @@ export class VectorStore {
     queryVec: number[],
     term: string,
     k: number,
-    filters: SearchFilters = {}
+    filters: SearchFilters = {},
+    /** Reference-level filters (included / design / retracted) already decided per citekey: only these
+     *  references' rows are scored, before either arm truncates, so a rare eligible paper is not
+     *  crowded out of the candidate slice by ineligible ones. */
+    allowedCitekeys?: ReadonlySet<string>
   ): Promise<SearchHit[]> {
     const ti = this.ti;
     if (!ti) throw new Error("Index not built yet — run “Update search index”.");
     if (queryVec.length !== this.dim) {
       throw new Error(`Query dim ${queryVec.length} ≠ index dim ${this.dim}. Run “Update search index”.`);
     }
-    const allowed = ti.allowedRows(filters);
+    let allowed = ti.allowedRows(filters);
+    if (allowedCitekeys) {
+      const byRef = new Uint8Array(this.idAt.length);
+      for (const ck of allowedCitekeys) for (const id of this.chunkIds[ck] ?? []) byRef[this.rowOf.get(id) ?? -1] = 1;
+      if (allowed) for (let r = 0; r < byRef.length; r++) if (!allowed[r]) byRef[r] = 0;
+      allowed = byRef;
+    }
     // Text arm: BM25 (a boost, not a filter, on tagged passages), top score → 1.
     const textHits = ti.search(term, allowed, TEXT_LIMIT);
     const merged = new Map<number, number>();
@@ -569,43 +585,70 @@ export class VectorStore {
   /** `docsJson` is one JSON array, or the standalone JSON arrays of a multi-file index in order (one is
    *  parsed at a time, so the peak string is one part). */
   async load(docsJson: string | AsyncIterable<string>, vectors: ArrayBuffer, meta: StoredMeta): Promise<void> {
-    // docs/vectors/meta written separately — a crash between writes can desync them; treat as absent.
-    const tracked = Object.values(meta.chunkIds || {}).reduce((a, b) => a + b.length, 0);
-    const docs: Array<TextDoc | undefined> = [];
-    for await (const part of typeof docsJson === "string" ? [docsJson] : docsJson) {
-      for (const d of JSON.parse(part) as TextDoc[]) docs.push(d);
+    // Built from scratch: any failure (bad shape, count mismatch — docs/vectors/meta are written
+    // separately, so a crash can desync them) leaves the store empty / not ready, never partial.
+    this.reset();
+    try {
+      const lists = Object.values(meta.chunkIds || {});
+      if (!lists.every((l) => Array.isArray(l))) throw new Error("index meta is malformed — rebuild required");
+      const tracked = lists.reduce((a, b) => a + b.length, 0);
+      if (!Number.isInteger(meta.dim) || meta.dim < 1) throw new Error("index meta has a bad dimension — rebuild required");
+      const expectedBytes = tracked * meta.dim * 4;
+      if (vectors.byteLength !== expectedBytes) {
+        throw new Error(
+          `index/meta desync (vectors ${vectors.byteLength} bytes vs ${expectedBytes} expected) — rebuild required`
+        );
+      }
+      this.init(meta.dim, meta.modelId, meta.endpoint ?? "");
+      const ti = this.ti as TextIndex;
+      // The loaded buffer is the bank (normalized in place): a second 1.3 GB array would double the peak.
+      const view = new Float32Array(vectors);
+      this.bank = view;
+      this.baseRows = tracked;
+      // Each part's rows are indexed as soon as it is parsed, so only one part's objects are alive.
+      let i = 0;
+      for await (const part of typeof docsJson === "string" ? [docsJson] : docsJson) {
+        const rows: unknown = JSON.parse(part);
+        if (!Array.isArray(rows)) throw new Error("index document part is not an array — rebuild required");
+        for (const d of rows as unknown[]) {
+          if (!isTextDoc(d)) throw new Error(`index document ${i} is malformed — rebuild required`);
+          if (i >= tracked || this.rowOf.has(d.id)) {
+            throw new Error(`index/meta desync (more or repeated docs than the ${tracked} tracked) — rebuild required`);
+          }
+          const o = i * meta.dim;
+          unit(view.subarray(o, o + meta.dim), view, o);
+          this.rowOf.set(d.id, i);
+          this.idAt.push(d.id);
+          ti.add(i, d);
+          i++;
+        }
+      }
+      if (i !== tracked) throw new Error(`index/meta desync (${i} docs vs ${tracked} tracked) — rebuild required`);
+      ti.compact();
+      this.seenEpoch = ti.epoch;
+      this.chunkIds = meta.chunkIds || {};
+      this.paths = meta.paths || {};
+      this.byKey = null;
+      this.hashes = meta.hashes || {};
+      this.mtimes = meta.mtimes || {};
+      this.complete = meta.complete !== false;
+    } catch (e) {
+      this.reset();
+      throw e;
     }
-    if (docs.length !== tracked) {
-      throw new Error(`index/meta desync (${docs.length} docs vs ${tracked} tracked) — rebuild required`);
-    }
-    const expectedBytes = docs.length * meta.dim * 4;
-    if (vectors.byteLength !== expectedBytes) {
-      throw new Error(
-        `index/meta desync (vectors ${vectors.byteLength} bytes vs ${expectedBytes} expected) — rebuild required`
-      );
-    }
-    this.init(meta.dim, meta.modelId, meta.endpoint ?? "");
-    const ti = this.ti as TextIndex;
-    // The loaded buffer is the bank (normalized in place): a second 1.3 GB array would double the peak.
-    const view = new Float32Array(vectors);
-    this.bank = view;
-    this.baseRows = docs.length;
-    for (let i = 0; i < docs.length; i++) {
-      const d = docs[i] as TextDoc;
-      docs[i] = undefined; // let the parsed document go as soon as it is indexed
-      const o = i * meta.dim;
-      unit(view.subarray(o, o + meta.dim), view, o);
-      this.rowOf.set(d.id, i);
-      this.idAt.push(d.id);
-      ti.add(i, d);
-    }
-    ti.compact();
-    this.seenEpoch = ti.epoch;
-    this.chunkIds = meta.chunkIds || {};
-    this.paths = meta.paths || {};
-    this.byKey = null;
-    this.hashes = meta.hashes || {};
-    this.mtimes = meta.mtimes || {};
-    this.complete = meta.complete !== false;
   }
+}
+
+const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
+
+/** A persisted document row has the shape `TextIndex.add` reads; anything else is a corrupt shard. */
+function isTextDoc(d: unknown): d is TextDoc {
+  const r = d as Record<string, unknown> | null;
+  return (
+    !!r && typeof r === "object" &&
+    typeof r.id === "string" && typeof r.citekey === "string" && typeof r.title === "string" &&
+    typeof r.section === "string" && typeof r.text === "string" &&
+    (typeof r.year === "number" || typeof r.year === "string") &&
+    isStrings(r.tags) && isStrings(r.author)
+  );
 }

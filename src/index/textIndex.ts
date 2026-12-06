@@ -371,6 +371,7 @@ export class TextIndex {
     for (let r = 0; r < this.st.length; r++) {
       if (this.st[r] !== 1) continue;
       const y = this.year[r];
+      if ((lo || hi) && y <= 0) continue; // undated (0) is outside any year range, not below its upper bound
       if (lo && y < lo) continue;
       if (hi && y > hi) continue;
       const o = this.poolOff[r];

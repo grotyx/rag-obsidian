@@ -4630,6 +4630,209 @@ check(
   check(citedNumbers("no anchors").size === 0, "citedNumbers: none");
 }
 
+
+// ── 0.11.8 index ──
+{
+  const DIM = 4;
+  const chunk = (id: string, ck: string, text: string, year = 2020) => ({
+    id, citekey: ck, title: ck, section: "abstract", year, tags: [] as string[], authors: [] as string[], text, embedText: "",
+  });
+  // #14: filters that live in the notes narrow the candidates before scoring
+  {
+    const st = new VectorStore();
+    st.init(DIM, "m");
+    st.vectorArm = 3;
+    for (let i = 0; i < 30; i++) await st.addChunks([chunk(`bad#${i}`, `bad${i}`, `endoscopy discectomy outcomes ${i}`)], [[1, 0.01 * i, 0, 0]]);
+    await st.addChunks([chunk("good#0", "good", "unrelated wording only")], [[0.05, 1, 0, 0]]);
+    const q = [1, 0, 0, 0];
+    const plain = await st.search(q, "endoscopy discectomy", 5);
+    check(!plain.some((h) => h.citekey === "good"), "index filters: without the allowed set the ineligible chunks fill the result");
+    const only = await st.search(q, "endoscopy discectomy", 5, {}, new Set(["good"]));
+    check(only.length === 1 && only[0].citekey === "good", "index filters: a rare eligible reference behind many ineligible chunks is returned");
+    const both = await st.search(q, "endoscopy discectomy", 5, { yearFrom: 2030 }, new Set(["good"]));
+    check(both.length === 0, "index filters: the allowed set is intersected with the year filter");
+    const none = await st.search(q, "endoscopy", 5, {}, new Set());
+    check(none.length === 0, "index filters: an empty allowed set returns nothing");
+  }
+
+  // #19b: an undated reference is outside any year range
+  {
+    const ti = new TextIndex();
+    const d = (id: string, year: number) => ({ id, citekey: id, title: id, section: "s", year, tags: [], author: [], text: "x" });
+    ti.add(0, d("dated", 2018));
+    ti.add(1, d("undated", 0));
+    const live = (f: { yearFrom?: number; yearTo?: number }) => [...(ti.allowedRows(f) ?? [1, 1])].slice(0, 2);
+    check(live({ yearTo: 2020 }).join() === "1,0", "year filter: an upper bound alone drops undated rows");
+    check(live({ yearFrom: 2010 }).join() === "1,0", "year filter: a lower bound alone drops undated rows");
+    check(ti.allowedRows({}) === null, "year filter: no bound keeps undated rows (no mask)");
+  }
+
+  // #18/#19: load is validated, streamed and all-or-nothing
+  {
+    const src = new VectorStore();
+    src.init(DIM, "m");
+    for (const ck of ["a", "b", "c"]) await src.addChunks([chunk(`${ck}#0`, ck, `word ${ck}`), chunk(`${ck}#1`, ck, `more ${ck}`)], [[1, 2, 3, 4], [4, 3, 2, 1]]);
+    const whole = await src.serialize();
+    const rows = JSON.parse(whole.docs) as Record<string, unknown>[];
+    async function* parts(xs: unknown[][], onNext?: (i: number) => void) {
+      for (let i = 0; i < xs.length; i++) { onNext?.(i); yield JSON.stringify(xs[i]); }
+    }
+    const tryLoad = async (xs: unknown[][], meta = whole.meta) => {
+      const s = new VectorStore();
+      let err = "";
+      try { await s.load(parts(xs), whole.vectors.slice(0), meta); } catch (e) { err = e instanceof Error ? e.message : String(e); }
+      return { s, err };
+    };
+    const bad1 = await tryLoad([rows.slice(0, 3), [{ ...rows[3], tags: "not-an-array" }, ...rows.slice(4)]]);
+    check(bad1.err.includes("malformed") && !bad1.s.ready && bad1.s.count === 0, "load: a malformed row in a later part leaves the store empty and not ready");
+    const bad2 = await tryLoad([rows.slice(0, 5)]);
+    check(bad2.err.includes("desync") && !bad2.s.ready, "load: too few rows is a desync, not a ready partial store");
+    const bad3 = await tryLoad([[...rows, rows[0]]]);
+    check(bad3.err.includes("desync") && !bad3.s.ready, "load: surplus / repeated rows are a desync");
+    // a store that was ready is emptied by a failed load, never left half-replaced
+    const reuse = new VectorStore();
+    await reuse.load(whole.docs, whole.vectors.slice(0), whole.meta);
+    let threw = false;
+    try { await reuse.load(parts([rows.slice(0, 2), [{ id: 5 }]]), whole.vectors.slice(0), whole.meta); } catch { threw = true; }
+    check(threw && !reuse.ready && reuse.count === 0, "load: a failed load resets a previously ready store");
+    // streaming: part n is indexed before part n+1 is requested
+    const seen: number[] = [];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const ok = new VectorStore() as any;
+    await ok.load(parts([rows.slice(0, 2), rows.slice(2, 5), rows.slice(5)], () => seen.push(ok.idAt.length)), whole.vectors.slice(0), whole.meta);
+    check(seen.join() === "0,2,5" && ok.ready && ok.count === 6, `load: each part is indexed before the next is read (${seen.join()})`);
+  }
+
+  // manager-level scenarios: cold metadata cache, fresh rebuild behind an update, failed move, local dir
+  {
+    const mkDisk = () => {
+      const disk = new Map<string, string | ArrayBuffer>();
+      const io = {
+        exists: async (p: string) => disk.has(p) || [...disk.keys()].some((k) => k.startsWith(`${p}/`)),
+        mkdir: async () => undefined,
+        read: async (p: string) => disk.get(p) as string,
+        write: async (p: string, d: string) => void disk.set(p, d),
+        append: async (p: string, d: string) => void disk.set(p, ((disk.get(p) as string | undefined) ?? "") + d),
+        readBinary: async (p: string) => (disk.get(p) as ArrayBuffer).slice(0),
+        writeBinary: async (p: string, d: ArrayBuffer) => void disk.set(p, d),
+        list: async (dir: string) => ({ files: [...disk.keys()].filter((k) => k.startsWith(`${dir}/`) && !k.slice(dir.length + 1).includes("/")) }),
+        remove: async (p: string) => void disk.delete(p),
+        rename: async (a: string, b: string) => { disk.set(b, disk.get(a) as string); disk.delete(a); },
+      };
+      return { disk, io };
+    };
+    const { disk, io } = mkDisk();
+    const notes = new Map<string, { fm: Record<string, unknown>; mtime: number }>();
+    for (const k of ["n1", "n2", "n3"]) notes.set(`References/${k}.md`, { fm: { citekey: k, title: k, abstract: `${k} abstract about discs` }, mtime: 100 });
+    const file = (p: string) => Object.assign(new TFile(p), { stat: { mtime: notes.get(p)?.mtime ?? 0 } });
+    let cold = false; // the metadata cache has not parsed anything yet
+    const yamlOf = (fm: Record<string, unknown>) => Object.entries(fm).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join("\n");
+    const app = {
+      vault: {
+        adapter: Object.assign(io, { getBasePath: () => "/nonexistent-refwright-test-vault" }),
+        getMarkdownFiles: () => [...notes.keys()].map(file),
+        read: async (f: TFile) => `---\n${yamlOf(notes.get(f.path)?.fm ?? {})}\n---\nbody\n`,
+        getAbstractFileByPath: (p: string) => (notes.has(p) ? file(p) : null),
+      },
+      metadataCache: { getFileCache: (f: TFile) => (cold ? null : { frontmatter: notes.get(f.path)?.fm }) },
+    };
+    const emb = { calls: 0 };
+    const provider = { id: "fake:m", embed: async (texts: string[]) => { emb.calls++; return texts.map((t) => [1, (t.length % 7) + 1, 2, 2]); } };
+    const sets = { ...DEFAULT_SETTINGS, embeddingProvider: "openai" as const, embeddingModel: "m", openaiApiKey: "k", queryExpansion: false, indexLocal: false };
+    const mk = (s = sets, getItem: (ck: string) => unknown = () => null) => {
+      const m = new IndexManager(app as never, { folder: () => "References", getItem } as never, s, "plugin");
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const priv = m as any;
+      priv.getProvider = () => provider;
+      priv.flush.cancel();
+      return { m, priv };
+    };
+    const quiet = async <T,>(fn: () => Promise<T>): Promise<T> => {
+      const w = console.warn, er = console.error;
+      console.warn = console.error = () => undefined;
+      try { return await fn(); } finally { console.warn = w; console.error = er; }
+    };
+
+    // #1.2: a cold metadata cache must not read as "citekey removed"
+    {
+      const { m, priv } = mk();
+      await m.rebuild();
+      const n0 = m.count;
+      check(n0 >= 3, `cold start setup: notes indexed (${n0} chunks)`);
+      cold = true;
+      notes.get("References/n2.md")!.mtime = 200; // edited while closed: reconcile queues it
+      await m.rebuild();
+      check(m.count === n0 && m.lastRun?.removed === 0, `cold start: an update rebuild keeps chunks of notes the cache has not parsed (${m.count}, removed ${m.lastRun?.removed})`);
+      m.enqueue(file("References/n1.md"));
+      priv.flush.cancel();
+      await m.flushPending();
+      check(m.count === n0, "cold start: a background reindex keeps them too");
+      cold = false;
+      await m.dispose();
+    }
+
+    // #14 through the manager: included / design / retracted decide which references are scored at all
+    {
+      const meta: Record<string, Record<string, unknown>> = { n1: { include: "exclude" }, n2: { include: "include", design: "RCT" }, n3: { include: "include", retracted: true } };
+      const { m } = mk(sets, (ck) => meta[ck] ?? null);
+      await m.rebuild();
+      const keys = async (f: Parameters<IndexManager["search"]>[1]) => [...new Set((await m.search("discs", f, 10, { translate: false })).map((h) => h.citekey))].sort().join();
+      check(await keys({ included: true }) === "n2,n3", "manager filters: included only");
+      check(await keys({ included: true, excludeRetracted: true }) === "n2", "manager filters: included, retracted dropped");
+      check(await keys({ design: ["rct"] }) === "n2", "manager filters: design is matched case-insensitively");
+      check(await keys({}) === "n1,n2,n3", "manager filters: no reference filter keeps every reference");
+      await m.dispose();
+    }
+
+    // #1.19a: a fresh rebuild requested while an update is pending is not swallowed
+    {
+      const { m } = mk();
+      await m.rebuild();
+      const before = emb.calls;
+      const upd = m.rebuild();
+      const fresh = m.rebuild(undefined, { fresh: true });
+      const again = m.rebuild(undefined, { fresh: true });
+      check(upd !== fresh && fresh === again, "fresh rebuild: queued behind the pending update; a second fresh request joins it");
+      await Promise.all([upd, fresh]);
+      check(m.lastRun?.mode === "fresh" && m.lastRun.embedded === 3 && emb.calls > before, `fresh rebuild: it ran after the update (mode ${m.lastRun?.mode}, embedded ${m.lastRun?.embedded})`);
+      check(!m.rebuildPending, "fresh rebuild: nothing stays pending");
+      await m.dispose();
+    }
+
+    // #17: a failed move deletes only what it wrote at the destination
+    {
+      const { m, priv } = mk();
+      await m.rebuild();
+      const dest = mkDisk();
+      dest.disk.set("dest/meta.json", "{\"gen\":\"theirs\"}");
+      dest.disk.set("dest/docs-theirs.json", "[]");
+      dest.disk.set("dest/vectors-theirs.f32", new ArrayBuffer(0));
+      dest.io.writeBinary = async () => { throw new Error("disk full"); };
+      priv.resolveLocation = async () => ({ io: dest.io, dir: "dest" });
+      const oldDir = priv.dir as string;
+      let msg = "";
+      try { await quiet(() => m.relocate()); } catch (e) { msg = e instanceof Error ? e.message : String(e); }
+      const left = [...dest.disk.keys()].sort().join();
+      check(msg === "disk full", "failed move: the error reaches the caller");
+      check(left === "dest/docs-theirs.json,dest/meta.json,dest/vectors-theirs.f32", `failed move: another computer's index at the destination survives (${left})`);
+      check(priv.dir === oldDir && m.ready, "failed move: the manager keeps using the old location");
+      await m.dispose();
+    }
+
+    // #20: local storage chosen but its folder cannot be resolved: no silent fallback to the vault
+    {
+      const { m, priv } = mk({ ...sets, indexLocal: true });
+      await quiet(() => m.restore());
+      check(!!m.restoreError && m.restoreError.includes("local index folder"), `local index: restore reports the unresolved folder (${m.restoreError})`);
+      let msg = "";
+      try { await m.relocate(); } catch (e) { msg = e instanceof Error ? e.message : String(e); }
+      check(msg.includes("local index folder") && priv.dir === priv.vaultDir, "local index: a move to local storage fails (settings roll back) and the vault copy stays in use");
+      await m.dispose();
+    }
+    void disk;
+  }
+}
+
 console.log(`unit: all ${passed} assertions passed`);
 }
 
