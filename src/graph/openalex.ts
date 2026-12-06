@@ -158,6 +158,8 @@ export interface CitingWork {
   journal?: string;
   doi?: string;
   pmid?: string;
+  /** First author's family name (last word of OpenAlex `display_name`). */
+  author?: string;
   /** OpenAlex `is_retracted`. */
   retracted: boolean;
   /** OpenAlex work type — "erratum" / "retraction" flag correction notices. */
@@ -173,9 +175,11 @@ export function parseCitingPage(json: unknown): { total: number; works: CitingWo
     const base = toWork(w);
     const year = num(r.publication_year);
     const journal = str(rec(rec(r.primary_location).source).display_name);
+    const author = str(rec(rec(arr(r.authorships)[0]).author).display_name).trim().split(/\s+/).pop();
     return {
       openalexId: base.openalexId,
       title: base.title,
+      author: author || undefined,
       year: year || undefined,
       journal: journal || undefined,
       doi: base.doi,
@@ -193,15 +197,15 @@ export function parseCitingPage(json: unknown): { total: number; works: CitingWo
  *  isn't found on OpenAlex. */
 export async function citingWorks(
   item: CSLItem,
-  opts: { mailto?: string; limit?: number; fromYear?: number; fromDate?: string } = {}
+  opts: { mailto?: string; limit?: number; fromYear?: number; fromDate?: string; page?: number } = {}
 ): Promise<{ work: OAWork; total: number; works: CitingWork[] } | null> {
   const work = await resolveWork(item, opts.mailto ?? "");
   if (!work?.openalexId) return null;
   const filter = `cites:${work.openalexId}` + (opts.fromDate ? `,from_publication_date:${opts.fromDate}` : opts.fromYear ? `,from_publication_date:${opts.fromYear}-01-01` : "");
-  const select = "id,ids,title,display_name,publication_year,primary_location,is_retracted,type,cited_by_count";
+  const select = "id,ids,title,display_name,publication_year,primary_location,is_retracted,type,cited_by_count,authorships";
   const res = await oaGet(
     withMailto(
-      `${BASE}/works?filter=${filter}&sort=publication_date:desc&per-page=${opts.limit ?? 25}&select=${select}`,
+      `${BASE}/works?filter=${filter}&sort=publication_date:desc&per-page=${opts.limit ?? 25}${opts.page ? `&page=${opts.page}` : ""}&select=${select}`,
       opts.mailto ?? ""
     )
   );

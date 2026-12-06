@@ -13,6 +13,7 @@ export interface Watch {
   query?: string; // pubmed
   citekey?: string; // cites
   openalexId?: string; // cites
+  seen?: string[]; // cites: OpenAlex ids already listed in a digest (newest last, capped)
   lastChecked: string; // YYYY-MM-DD, local date
 }
 

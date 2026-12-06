@@ -1,15 +1,13 @@
 import { Notice, TFile, normalizePath } from "obsidian";
 import type ScholarRagPlugin from "../../main";
 import { localDate } from "../data/reference";
-import { digestNote, newRecords, newWatchId, runWatch, validWatches, WatchDeps, WatchRecord, WatchResult, WATCH_FOLDER } from "../data/watches";
+import { collectPages, digestNote, FIRST_CHECK_DAYS, mergeSeen, newRecords, newWatchId, runWatch, shiftDate, validWatches, WatchDeps, WatchRecord, WatchResult, WATCH_FOLDER, WATCH_PAGE } from "../data/watches";
 import { searchPubmedPage } from "../ingest/pubmedSearch";
 import { citingWorks, resolveWork, shortId } from "../graph/openalex";
 import { startBatch } from "../ui/progress";
 import { mapPool } from "../util/pool";
 import { str } from "../util/json";
 import type { Watch } from "../types";
-
-const MAX_NEW = 200; // per watch and check: PubMed retmax / OpenAlex page, newest first
 
 async function saveWatch(plugin: ScholarRagPlugin, w: Omit<Watch, "id" | "lastChecked">): Promise<void> {
   const list = validWatches(plugin.settings.watches);
@@ -18,9 +16,9 @@ async function saveWatch(plugin: ScholarRagPlugin, w: Omit<Watch, "id" | "lastCh
     new Notice("Already watching that.");
     return;
   }
-  plugin.settings.watches = [...list, { ...w, id: newWatchId(), lastChecked: localDate() }]; // new array: DEFAULT_SETTINGS.watches is shared
+  plugin.settings.watches = [...list, { ...w, id: newWatchId(), lastChecked: shiftDate(localDate(), -FIRST_CHECK_DAYS) }]; // new array: DEFAULT_SETTINGS.watches is shared
   await plugin.saveSettings();
-  new Notice(`Watching: ${w.label}. Run "Check literature watches" to see what is new.`);
+  new Notice(`Watching: ${w.label}. The first check looks back ${FIRST_CHECK_DAYS} days; run "Check literature watches" to see it.`);
 }
 
 /** Save a PubMed query as a watch (year and sort are not kept: a watch always wants the newest records). */
@@ -62,13 +60,18 @@ export async function checkWatches(plugin: ScholarRagPlugin): Promise<void> {
   if (!batch) return;
   const { pubmedApiKey: apiKey, openalexMailto: mailto } = plugin.settings;
   const deps: WatchDeps = {
-    pubmed: async (query, since, until) =>
-      (await searchPubmedPage(query, { n: MAX_NEW, since, until, sort: "pub_date", apiKey, email: mailto })).hits.map((h) => h.item),
-    citing: async (openalexId, since) => {
-      const r = await citingWorks({ type: "article-journal", title: "", openalex_id: openalexId }, { mailto, limit: MAX_NEW, fromDate: since });
-      if (!r) throw new Error("work not found on OpenAlex");
-      return r.works.map((w): WatchRecord => ({ title: w.title || "(untitled)", year: w.year, journal: w.journal, pmid: w.pmid, doi: w.doi }));
-    },
+    pubmed: (query, since, until) =>
+      collectPages(async (start) => {
+        const r = await searchPubmedPage(query, { n: WATCH_PAGE, start, since, until, sort: "pub_date", apiKey, email: mailto });
+        return { items: r.hits.map((h) => h.item), total: r.total };
+      }),
+    citing: (openalexId, since) =>
+      collectPages(async (offset) => {
+        const r = await citingWorks({ type: "article-journal", title: "", openalex_id: openalexId }, { mailto, limit: WATCH_PAGE, fromDate: since, page: offset / WATCH_PAGE + 1 });
+        if (!r) throw new Error("work not found on OpenAlex");
+        const items = r.works.map((w): WatchRecord => ({ title: w.title || "(untitled)", author: w.author, year: w.year, journal: w.journal, pmid: w.pmid, doi: w.doi, openalexId: w.openalexId || undefined, retracted: w.retracted || undefined }));
+        return { items, total: r.total };
+      }),
   };
   const today = localDate();
   let done = 0;
@@ -84,11 +87,11 @@ export async function checkWatches(plugin: ScholarRagPlugin): Promise<void> {
       batch.signal
     );
     const results: WatchResult[] = [];
-    const ok = new Set<string>();
+    const ok = new Map<string, WatchResult>();
     ran.forEach((res, i) => {
       if (!res) return; // cancelled before it started
       if (res.error === undefined) {
-        ok.add(watches[i].id);
+        ok.set(watches[i].id, res);
         res.records = newRecords(res.records, (r) => !!plugin.library.findDuplicate({ type: "article-journal", title: r.title, DOI: r.doi, PMID: r.pmid }));
       }
       results.push(res);
@@ -99,12 +102,22 @@ export async function checkWatches(plugin: ScholarRagPlugin): Promise<void> {
     }
     await writeDigest(plugin, today, results);
     // Re-read: the user may have deleted a watch while the check ran.
-    plugin.settings.watches = validWatches(plugin.settings.watches).map((w) => (ok.has(w.id) ? { ...w, lastChecked: today } : w));
+    // A truncated watch keeps its start date (the rest was never fetched); its fetched citing ids still count as seen.
+    plugin.settings.watches = validWatches(plugin.settings.watches).map((w) => {
+      const res = ok.get(w.id);
+      if (!res) return w;
+      return { ...w, lastChecked: res.truncated ? w.lastChecked : today, ...(res.fetchedIds ? { seen: mergeSeen(w.seen, res.fetchedIds) } : {}) };
+    });
     await plugin.saveSettings();
     const failed = results.filter((r) => r.error !== undefined).map((r) => r.watch.label);
     const found = results.reduce((n, r) => n + r.records.length, 0);
     batch.finish(`Watches: ${found} new`);
-    new Notice(`${found} new paper${found === 1 ? "" : "s"} in ${results.length} watch${results.length === 1 ? "" : "es"}.` + (failed.length ? ` Failed: ${failed.join(", ")}.` : ""));
+    const capped = results.filter((r) => r.truncated).map((r) => `${r.watch.label} (${r.truncated?.shown} of ${r.truncated?.total})`);
+    new Notice(
+      `${found} new paper${found === 1 ? "" : "s"} in ${results.length} watch${results.length === 1 ? "" : "es"}.` +
+        (failed.length ? ` Failed: ${failed.join(", ")}.` : "") +
+        (capped.length ? ` Too many results, narrow the query: ${capped.join(", ")}.` : "")
+    );
   } catch (e) {
     batch.finish("Watches failed");
     new Notice(`Watch check failed: ${e instanceof Error ? e.message : String(e)}`);

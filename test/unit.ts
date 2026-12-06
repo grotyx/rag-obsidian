@@ -143,7 +143,7 @@ import { MIN_TAGS } from "../src/ingest/pubmedSearch";
 import type { CSLItem, Watch } from "../src/types";
 import { captureId, uniquePath } from "../src/util/capture";
 import { bookmarkletUrl, findPaperId } from "../src/util/bookmarklet";
-import { newRecords, watchSection, recordFromItem, addLink, digestNote, runWatch, validWatches, WatchDeps, WatchResult } from "../src/data/watches";
+import { newRecords, watchSection, recordFromItem, addLink, digestNote, runWatch, validWatches, WatchDeps, WatchResult, collectPages, mergeSeen, shiftDate, SEEN_CAP } from "../src/data/watches";
 import { searchLogNote, suffixedPath, parseSearchLog, searchLogTotals, countedSearchLogs } from "../src/data/searchLog";
 
 let passed = 0;
@@ -4345,11 +4345,11 @@ check(
     { title: "A again", pmid: "1" },
     { title: "B", doi: "10.1/a" },
     { title: "Known", pmid: "9" },
-    { title: "Same Title" },
-    { title: "same title" },
+    { title: "Same Title For Both" },
+    { title: "same title for both" },
   ];
   const fresh = newRecords(recs, (r) => r.pmid === "9");
-  check(fresh.map((r) => r.title).join("|") === "A|Same Title", "newRecords: drops library hits, repeated PMID / DOI (case-insensitive) and repeated titles");
+  check(fresh.map((r) => r.title).join("|") === "A|Same Title For Both", "newRecords: drops library hits, repeated PMID / DOI (case-insensitive) and repeated titles");
 
   const item: CSLItem = { type: "article-journal", title: "Spine paper", author: [{ family: "Kim", given: "J" }], issued: { "date-parts": [[2026]] }, "container-title": "Spine J", PMID: "42", DOI: "10.1/x(1)" };
   const sec = watchSection({ watch: { kind: "pubmed", label: "Fusion query", lastChecked: "2026-11-01" }, records: [recordFromItem(item)] });
@@ -4371,17 +4371,68 @@ check(
   const w = (o: Partial<Watch>): Watch => ({ id: "i", kind: "pubmed", label: "l", query: "q", lastChecked: "2026-11-01", ...o });
   const calls: string[] = [];
   const deps: WatchDeps = {
-    pubmed: async (q, s, t) => { calls.push(`pubmed ${q} ${s} ${t}`); if (q === "bad") throw new Error("429"); return [item]; },
-    citing: async (id, s) => { calls.push(`citing ${id} ${s}`); return [{ title: "C" }]; },
+    pubmed: async (q, s, t) => { calls.push(`pubmed ${q} ${s} ${t}`); if (q === "bad") throw new Error("429"); return { items: [item], total: 1, truncated: false }; },
+    citing: async (id, s) => { calls.push(`citing ${id} ${s}`); return { items: [{ title: "C" }], total: 1, truncated: false }; },
   };
   const ok = await runWatch(w({}), "2026-11-26", deps);
   check(calls[0] === "pubmed q 2026-11-01 2026-11-26" && ok.records[0].pmid === "42" && ok.error === undefined, "runWatch: pubmed watch passes lastChecked..today");
   const bad = await runWatch(w({ query: "bad" }), "2026-11-26", deps);
   check(bad.error === "429" && bad.records.length === 0, "runWatch: a failed lookup comes back as error, not a throw");
   const cites = await runWatch(w({ kind: "cites", openalexId: "W1" }), "2026-11-26", deps);
-  check(calls[2] === "citing W1 2026-11-01" && cites.records[0].title === "C", "runWatch: cites watch passes lastChecked");
+  check(calls[2] === "citing W1 2026-08-03" && cites.records[0].title === "C", "runWatch: cites watch looks back 90 days before lastChecked");
   check((await runWatch(w({ kind: "cites" }), "2026-11-26", deps)).error !== undefined, "runWatch: cites watch without an id fails");
   check(validWatches([w({}), w({ lastChecked: "x&y" }), null, { id: 1 }, w({ kind: "zzz" as Watch["kind"] })]).length === 1 && validWatches(undefined).length === 0, "validWatches: drops malformed entries");
+}
+
+// ── 0.11.8 watches ──
+{
+  // paging: a busy watch is paged, not cut at one page
+  const pageCalls: number[] = [];
+  const src = async (offset: number) => { pageCalls.push(offset); return { items: Array.from({ length: Math.min(200, 450 - offset) }, (_, i) => offset + i), total: 450 }; };
+  const all = await collectPages(src);
+  check(all.items.length === 450 && !all.truncated && pageCalls.join() === "0,200,400", "collectPages: pages through every result under the cap");
+  const capped = await collectPages(async (o) => ({ items: Array.from({ length: 200 }, (_, i) => o + i), total: 5000 }));
+  check(capped.items.length === 1000 && capped.truncated && capped.total === 5000, "collectPages: stops at the 1000 cap and reports truncation with the source total");
+  check((await collectPages(async () => ({ items: [], total: 0 }))).items.length === 0, "collectPages: empty source");
+
+  // truncation shown in the digest
+  const trunc = watchSection({ watch: { kind: "pubmed", label: "Busy", lastChecked: "2026-11-01" }, records: [{ title: "T" }], truncated: { shown: 1000, total: 1500 } });
+  check(trunc.includes("(showing 1000 of 1500)"), "watchSection: truncated watch says showing N of TOTAL");
+  const w = (o: Partial<Watch>): Watch => ({ id: "i", kind: "pubmed", label: "l", query: "q", lastChecked: "2026-11-01", ...o });
+  const bigDeps: WatchDeps = {
+    pubmed: async () => ({ items: [], total: 1500, truncated: true }),
+    citing: async () => ({ items: [], total: 9, truncated: false }),
+  };
+  const tr = await runWatch(w({}), "2026-11-26", bigDeps);
+  check(tr.truncated?.total === 1500, "runWatch: a capped fetch comes back truncated (the command keeps lastChecked)");
+
+  // citing lookback + seen set
+  check(shiftDate("2026-11-01", -90) === "2026-08-03" && shiftDate("2026-03-01", -1) === "2026-02-28", "shiftDate: calendar days");
+  const citeDeps: WatchDeps = {
+    pubmed: bigDeps.pubmed,
+    citing: async () => ({ items: [{ title: "Old", openalexId: "W1" }, { title: "Late indexed", openalexId: "W2" }], total: 2, truncated: false }),
+  };
+  const cr = await runWatch(w({ kind: "cites", openalexId: "W0", seen: ["W1"] }), "2026-11-26", citeDeps);
+  check(cr.records.map((r) => r.title).join() === "Late indexed" && cr.fetchedIds?.join() === "W1,W2", "runWatch: citing watch skips seen ids, reports all fetched ids");
+  check(mergeSeen(["a", "b"], ["b", "c"]).join() === "a,b,c" && mergeSeen(undefined, ["x"]).join() === "x", "mergeSeen: union, order kept");
+  const many = mergeSeen(Array.from({ length: SEEN_CAP }, (_, i) => `W${i}`), ["new"]);
+  check(many.length === SEEN_CAP && many[SEEN_CAP - 1] === "new" && many[0] === "W1", "mergeSeen: capped, oldest dropped");
+
+  // newRecords: generic titles with different ids are different papers
+  const gen = newRecords([{ title: "Editorial", pmid: "1" }, { title: "Editorial", pmid: "2" }, { title: "Same long title here", pmid: "3" }, { title: "Same long title here", pmid: "4" }, { title: "Same long title here", pmid: "3" }], () => false);
+  check(gen.map((r) => r.pmid).join() === "1,2,3,4", "newRecords: short generic titles and long titles with different PMIDs are kept; same PMID still dropped");
+  check(newRecords([{ title: "Same long title here", pmid: "3" }, { title: "Same long title here" }], () => false).length === 1, "newRecords: same long title with no conflicting id is a repeat");
+
+  // citing record: author, OpenAlex Add link, retraction flag
+  const cl = watchSection({ watch: { kind: "cites", label: "C", lastChecked: "2026-11-01" }, records: [{ title: "Retracted one", author: "Doe", year: 2026, openalexId: "W77", retracted: true }] });
+  check(cl.includes("[Retracted] **Retracted one** — Doe, 2026") && cl.includes("(obsidian://refwright-add?id=W77)"), "watchSection: citing record shows author, [Retracted] and an OpenAlex Add link");
+  check(parseCitingPage({ results: [{ id: "https://openalex.org/W5", title: "t", authorships: [{ author: { display_name: "Jane Q. Doe" } }] }] }).works[0].author === "Doe", "parseCitingPage: first author family name");
+
+  // same-day digest: records already in the file are not listed again
+  const rr: WatchResult = { watch: { kind: "pubmed", label: "P", lastChecked: "2026-11-01" }, records: [{ title: "Dup paper", pmid: "5" }] };
+  const first = digestNote(null, "2026-11-26", [rr]);
+  const second = digestNote(first, "2026-11-26", [{ ...rr, records: [{ title: "Dup paper", pmid: "5" }, { title: "New paper", pmid: "6" }] }]);
+  check((second.match(/Dup paper/g) ?? []).length === 1 && second.includes("New paper"), "digestNote: same-day second check does not repeat records already in the file");
 }
 
 console.log(`unit: all ${passed} assertions passed`);

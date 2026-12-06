@@ -28,6 +28,8 @@ interface SearchRun {
   query: string;
   total: number;
   pmids: string[];
+  next: number; // raw esearch offset of the next page (dropped hits must not shift it)
+  size: number; // page size this run uses
   date: string; // ISO timestamp
   from?: string; // the year filter and sort this run used — "Load more" repeats them
   to?: string;
@@ -168,6 +170,8 @@ export class PubmedSearchModal extends Modal {
       query: q,
       total: 0,
       pmids: [],
+      next: 0,
+      size: this.maxResults,
       date: new Date().toISOString(),
       from: parseYear(this.yearFrom),
       to: parseYear(this.yearTo),
@@ -194,8 +198,8 @@ export class PubmedSearchModal extends Modal {
   /** The next page of `run` (retstart = hits already shown); records the total and the PMIDs on it. */
   private async fetchPage(run: SearchRun): Promise<PubmedHit[]> {
     const { hits, total } = await searchPubmedPage(run.query, {
-      n: this.maxResults,
-      start: run.pmids.length,
+      n: run.size,
+      start: run.next,
       from: run.from,
       to: run.to,
       sort: run.sort,
@@ -205,6 +209,7 @@ export class PubmedSearchModal extends Modal {
     const seen = new Set(run.pmids);
     const fresh = hits.filter((h) => !seen.has(h.pmid)); // a shifting result set can repeat a hit
     run.total = total;
+    run.next += run.size;
     run.pmids.push(...fresh.map((h) => h.pmid));
     return fresh;
   }
@@ -219,7 +224,7 @@ export class PubmedSearchModal extends Modal {
       const hits = await this.fetchPage(run);
       this.renderRows(hits);
       // An empty page means the result set shifted or ended: stop offering more.
-      if (!hits.length) run.total = run.pmids.length;
+      if (!hits.length) run.total = run.next;
     } catch (e) {
       console.error("[Refwright] PubMed load more failed", e);
       new Notice(`Load more failed: ${errMsg(e)}`);
@@ -234,7 +239,7 @@ export class PubmedSearchModal extends Modal {
     const run = this.searched;
     if (!run) return;
     this.countEl?.setText(`Showing ${this.rows.length} of ${run.total} results`);
-    this.moreBtn?.buttonEl.toggle(run.pmids.length < run.total);
+    this.moreBtn?.buttonEl.toggle(run.next < run.total);
     this.moreBtn?.setDisabled(false);
   }
 

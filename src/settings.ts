@@ -642,7 +642,7 @@ export class ScholarRagSettingTab extends PluginSettingTab {
       items: watches.length
         ? watches.map((w): Row => ({
             name: w.label,
-            desc: `${w.kind === "pubmed" ? "PubMed query" : "Citing papers"} · last checked ${w.lastChecked}`,
+            desc: `${w.kind === "pubmed" ? `PubMed query: ${w.query ?? ""}` : "Citing papers"} · last checked ${w.lastChecked}`,
             render: (setting) => {
               setting.addButton((b) =>
                 b.setButtonText("Delete").onClick(async () => {
