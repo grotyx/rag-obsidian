@@ -70,7 +70,6 @@ export async function exportDocx(
     throw new Error(`Refusing to run "${pandocPath}": "Pandoc path" (Settings → Refwright) must be an absolute path.`);
   }
   await assertExecutableAllowed("pandoc", bin, "Pandoc path");
-  try { bin = await fs.realpath(bin); } catch { /* execFile reports a missing file */ }
   const hostPath = Object.entries(process.env).find(([k]) => k.toUpperCase() === "PATH")?.[1] ?? "";
   const tmp = await fs.mkdtemp(pathApi.join(os.tmpdir(), "rag-obsidian-docx-"));
   try {

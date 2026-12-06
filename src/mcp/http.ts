@@ -285,7 +285,7 @@ export class McpHttpServer {
     // apart, and survives a path spelled differently on macOS: the bridge checks it.
     const vst = await fs.stat(realVault);
     const vaultId = vst.ino ? `${vst.dev ?? 0}:${vst.ino}` : undefined;
-    const discovery = JSON.stringify({ port, token, pluginVersion: this.options.version, vaultPath, vaultId, pid: process.pid });
+    const discovery = JSON.stringify({ port, token, pluginVersion: this.options.version, vaultPath, vaultReal: realVault, vaultId, pid: process.pid });
     const replace = async (temp: string, target: string): Promise<void> => {
       // `target` sits at a predictable path (bridgePath is fixed; discoveryPath is a hash of the
       // vault path) in a shared location — a foreign-owned file or directory planted there before

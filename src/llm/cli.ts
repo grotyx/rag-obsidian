@@ -178,14 +178,18 @@ export async function assertExecutableAllowed(
   if (!nodeRequire<PathModuleLike>("node:path").isAbsolute(bin)) {
     throw new Error(`Refusing to run "${bin}": "${settingLabel}" (Settings → Refwright) must be an absolute path.`);
   }
-  if (!vaultRoot) return;
   const fsp = nodeRequire<FsPromisesLike>("node:fs/promises");
-  const resolve = async (p: string): Promise<string> => {
-    try { return await fsp.realpath(p); } catch { return p; }
-  };
+  // The program that runs must exist: a path that cannot be resolved fails here, not at spawn.
+  let real: string;
+  try {
+    real = await fsp.realpath(bin);
+  } catch {
+    throw new Error(`Refusing to run "${bin}": "${settingLabel}" (Settings → Refwright) does not point to an existing file.`);
+  }
+  if (!vaultRoot) return;
   const insensitive = process.platform === "win32";
-  const root = await resolve(vaultRoot);
-  if (cliInsideVault(bin, root, insensitive) || cliInsideVault(await resolve(bin), root, insensitive)) {
+  const root = await fsp.realpath(vaultRoot).catch(() => vaultRoot);
+  if (cliInsideVault(bin, root, insensitive) || cliInsideVault(real, root, insensitive)) {
     throw new Error(
       `Refusing to run "${bin}": it is inside this vault. Point "${settingLabel}" (Settings → Refwright) at a ${provider} installed outside the vault.`
     );
@@ -251,9 +255,12 @@ export async function runCli(
     );
   }
 
+  // Containment is checked on the realpath, but the configured absolute path is what runs: Volta
+  // shims pick the tool from argv[0], and nvm's `node` sits beside the symlink, not its target.
+  // ponytail: a symlink swapped between this check and spawn is not caught (TOCTOU); closing it
+  // needs spawning by file descriptor, which Node cannot do.
   await assertExecutableAllowed(provider, found, "CLI executable");
-  // A user-set path runs as its real path (the one the containment check saw); a missing file throws.
-  const bin = settings.cliPath ? await fsp.realpath(found) : found;
+  const bin = found;
 
   const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), "rag-obsidian-cli-"));
   try {

@@ -151,6 +151,9 @@ export function legacyCacheRoot(platform: string, env: Record<string, string | u
  *  lines, different module). Resolves the vault's realpath itself (desktop-only). */
 export async function localIndexDir(vaultBasePath: string): Promise<string> {
   const { fs, crypto, os, pathApi } = loadNode();
+  // NFC on purpose: a sync client can hand back the same folder in NFD, and one vault must keep one
+  // index. Two Linux folders that differ only in normalization therefore share a cache folder; the
+  // owner accepted that over re-indexing every non-ASCII vault (the MCP bridge tells them apart by inode).
   const real = (await fs.realpath(vaultBasePath)).normalize("NFC");
   const key = crypto.createHash("sha256").update(real).digest("hex").slice(0, 24);
   const at = (root: string) => pathApi.join(root, "academic-paper-citation-manager", key);

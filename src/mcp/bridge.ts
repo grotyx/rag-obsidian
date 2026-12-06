@@ -36,6 +36,7 @@ function bridgeMain(): void {
   }
   let vault: string;
   let vaultId = "";
+  let vaultReal = "";
   try {
     // Must match the same NFC normalization the plugin applies before hashing its discovery
     // filename (src/mcp/http.ts) — otherwise a vault path with decomposed Unicode (common from
@@ -47,6 +48,7 @@ function bridgeMain(): void {
     vault = real.normalize("NFC");
     // The hash below cannot tell two folders apart whose names differ only in Unicode
     // normalization (Linux); the folder's device+inode can. Matches the server's `vaultId`.
+    vaultReal = real;
     const st = fs.statSync(real);
     if (st.ino) vaultId = `${st.dev ?? 0}:${st.ino}`;
   } catch {
@@ -74,7 +76,7 @@ function bridgeMain(): void {
       process.stdout.write(failure(null, "Invalid JSON from MCP client") + "\n");
       return;
     }
-    let info: { port: number; token: string; vaultId?: string };
+    let info: { port: number; token: string; vaultId?: string; vaultReal?: string };
     try {
       // The discovery path is predictable (sha256 of the vault path) and lives in a shared temp
       // directory. On a multi-user machine, anyone can pre-plant a well-formed file there while
@@ -100,10 +102,16 @@ function bridgeMain(): void {
       } finally {
         fs.closeSync(fd);
       }
-      info = JSON.parse(raw) as { port: number; token: string; vaultId?: string };
+      info = JSON.parse(raw) as { port: number; token: string; vaultId?: string; vaultReal?: string };
       if (!Number.isInteger(info.port) || typeof info.token !== "string") throw new Error("invalid discovery file");
       // Another vault's server owns this file (same hash, different folder): never send it this vault's calls.
-      if (vaultId && typeof info.vaultId === "string" && info.vaultId !== vaultId) throw new Error("discovery file belongs to another vault");
+      // Compared by device:inode; when either side has none (some FUSE/SMB mounts report inode 0),
+      // by the real folder path, byte for byte. A file from an older plugin names neither: accepted.
+      if (vaultId && typeof info.vaultId === "string" && info.vaultId) {
+        if (info.vaultId !== vaultId) throw new Error("discovery file belongs to another vault");
+      } else if (typeof info.vaultReal === "string" && info.vaultReal !== vaultReal) {
+        throw new Error("discovery file belongs to another vault");
+      }
     } catch {
       if (request.id !== undefined) {
         process.stdout.write(failure(request.id, "Obsidian MCP is unavailable. Open this vault in Obsidian and enable MCP access.") + "\n");

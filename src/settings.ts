@@ -9,7 +9,7 @@ import {
 } from "obsidian";
 import type { SettingDefinitionItem } from "obsidian";
 import type ScholarRagPlugin from "../main";
-import { DEFAULT_SETTINGS, effective, originOf, isOpenRouter, EmbeddingProviderId, LLMProviderId, CiteStyle } from "./types";
+import { DEFAULT_SETTINGS, INVALID_ORIGIN, originToBind, isOpenRouter, EmbeddingProviderId, LLMProviderId, CiteStyle } from "./types";
 import { BUNDLED_STYLES } from "./cite/csl";
 import { LLMClient } from "./llm/client";
 import { bookmarkletUrl } from "./util/bookmarklet";
@@ -210,7 +210,10 @@ export class ScholarRagSettingTab extends PluginSettingTab {
         break;
       case "openaiApiKey":
         s.openaiApiKey = String(value).trim();
-        s.openaiKeyOrigin = originOf(effective(s, "openaiBaseUrl")); // the key is sent only to the base URL it was entered for
+        s.openaiKeyOrigin = originToBind(s); // the key is sent only to the base URL it was entered for
+        if (s.openaiApiKey && s.openaiKeyOrigin === INVALID_ORIGIN) {
+          new Notice("The OpenAI base URL is not a valid address, so this key will not be sent anywhere. Fix the URL, then enter the key again.", 10000);
+        }
         break;
       case "llmRerank":
         s.llmRerank = value as boolean;
@@ -426,7 +429,7 @@ export class ScholarRagSettingTab extends PluginSettingTab {
       {
         name: "API key (OpenRouter or OpenAI)",
         aliases: ["API key", "OpenAI API key", "OpenRouter API key"],
-        desc: "Sent only to the base URL above. After changing the base URL, enter the key again.",
+        desc: "Sent only to the base URL above, which must be a full address such as https://openrouter.ai/api/v1. After changing the base URL, enter the key again.",
         visible: () => s.embeddingProvider === "openai" || s.llmProvider === "openai",
         render: (setting) => {
           setting.addText((t) => {

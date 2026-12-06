@@ -599,8 +599,15 @@ export class VectorStore {
           `index/meta desync (vectors ${vectors.byteLength} bytes vs ${expectedBytes} expected) — rebuild required`
         );
       }
+      // The ids meta says the shards hold: a same-count shard with other ids would address the wrong rows.
+      const expected = new Set<string>();
+      for (const l of lists) for (const id of l) expected.add(id);
+      if (expected.size !== tracked) throw new Error("index meta repeats a chunk id — rebuild required");
       this.init(meta.dim, meta.modelId, meta.endpoint ?? "");
+      // Staged: the store is not ready (searchable) until every shard is read and checked, so a
+      // search during a slow restore never sees half the rows. `ready` flips at the very end.
       const ti = this.ti as TextIndex;
+      this.ti = null;
       // The loaded buffer is the bank (normalized in place): a second 1.3 GB array would double the peak.
       const view = new Float32Array(vectors);
       this.bank = view;
@@ -615,6 +622,7 @@ export class VectorStore {
           if (i >= tracked || this.rowOf.has(d.id)) {
             throw new Error(`index/meta desync (more or repeated docs than the ${tracked} tracked) — rebuild required`);
           }
+          if (!expected.has(d.id)) throw new Error(`index/meta desync (document ${i} is not one meta tracks) — rebuild required`);
           const o = i * meta.dim;
           unit(view.subarray(o, o + meta.dim), view, o);
           this.rowOf.set(d.id, i);
@@ -626,6 +634,7 @@ export class VectorStore {
       if (i !== tracked) throw new Error(`index/meta desync (${i} docs vs ${tracked} tracked) — rebuild required`);
       ti.compact();
       this.seenEpoch = ti.epoch;
+      this.ti = ti;
       this.chunkIds = meta.chunkIds || {};
       this.paths = meta.paths || {};
       this.byKey = null;

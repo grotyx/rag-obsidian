@@ -229,7 +229,7 @@ export class IndexManager {
     const s = this.settings;
     const key =
       s.embeddingProvider === "openai"
-        ? `openai|${s.embeddingModel}|${effective(s, "openaiBaseUrl")}|${fingerprint(s.openaiApiKey)}`
+        ? `openai|${s.embeddingModel}|${effective(s, "openaiBaseUrl")}|${fingerprint(openaiKey(s))}`
         : `${s.embeddingProvider}|${s.embeddingModel}|${effective(s, "ollamaUrl")}`;
     if (!this.provider || this.providerKey !== key) {
       this.provider = createProvider(s);
@@ -1074,10 +1074,23 @@ export class IndexManager {
    *  harmless — it's simply overwritten on the next persist. */
   private async writeAtomicText(path: string, content: string): Promise<void> {
     const tmp = `${path}.tmp`;
+    const bak = `${path}.bak`;
     await this.io.write(tmp, content);
-    // DataAdapter.rename doesn't document overwrite-on-existing semantics — clear the target first
-    if (await this.io.exists(path)) await this.io.remove(path);
-    await this.io.rename(tmp, path);
+    // DataAdapter.rename doesn't document overwrite-on-existing semantics, so the target is moved
+    // aside first. It comes back if the final rename fails: the target may be another computer's
+    // committed index, and losing it would force a paid rebuild there.
+    const had = await this.io.exists(path);
+    if (had) {
+      if (await this.io.exists(bak)) await this.io.remove(bak);
+      await this.io.rename(path, bak);
+    }
+    try {
+      await this.io.rename(tmp, path);
+    } catch (e) {
+      if (had) await this.io.rename(bak, path).catch(() => undefined);
+      throw e;
+    }
+    if (had) await this.io.remove(bak).catch(() => undefined);
   }
 
   private async clearPersisted(): Promise<void> {
@@ -1088,7 +1101,7 @@ export class IndexManager {
 
   private async clearPersistedAt(io: FileIO, dir: string): Promise<void> {
     // meta first: without it (or its .tmp), leftover data files are ignored on restore
-    for (const p of [`${dir}/meta.json`, `${dir}/meta.json.tmp`]) if (await io.exists(p)) await io.remove(p);
+    for (const p of [`${dir}/meta.json`, `${dir}/meta.json.tmp`, `${dir}/meta.json.bak`]) if (await io.exists(p)) await io.remove(p);
     await this.sweep(io, dir, new Set());
   }
 }

@@ -132,7 +132,7 @@ import {
   buildNote,
   localDate,
 } from "../src/data/reference";
-import { DEFAULT_SETTINGS, effective, openaiKey, openaiKeyMissing, originOf } from "../src/types";
+import { DEFAULT_SETTINGS, INVALID_ORIGIN, effective, loadedKeyOrigin, openaiKey, openaiKeyMissing, originOf, originToBind } from "../src/types";
 import { OpenAIProvider } from "../src/index/providers/openai";
 import { applyScreening, dedupeKq, hasKq, kqChipIds, kqChoices, kqKey, toggleKq } from "../src/data/screening";
 import { robMarkdown, RobRecord, toRobRecord } from "../src/data/rob";
@@ -4566,7 +4566,7 @@ check(
   check(/must be an absolute path/.test(relRun), "runCli: a relative cliPath is refused before anything runs");
   let missing = "";
   await runCli({ ...DEFAULT_SETTINGS, llmProvider: "codex", cliPath: "/nonexistent-dir/codex" }, [{ role: "user", content: "hi" }], "sys").catch((e: Error) => { missing = e.message; });
-  check(/ENOENT/.test(missing), "runCli: a missing user-set path fails on the real-path lookup, not silently");
+  check(/does not point to an existing file/.test(missing), "runCli: a missing user-set path fails the check, not silently");
 
   // ASTRA #8: the key is sent only to the origin it was saved for
   const bound = { openaiApiKey: "k", openaiKeyOrigin: "https://openrouter.ai", openaiBaseUrl: "https://openrouter.ai/api/v1" };
@@ -4970,6 +4970,170 @@ check(
   check(keepExistingTarget("library.bib", ex, h1, undefined).path === "library (2).bib", "r2 export: file the plugin never wrote is kept");
   check(textHash("a") !== textHash("b") && textHash("a") === textHash("a"), "r2 export: textHash is stable and content-sensitive");
 }
+
+  // ── 0.11.8 r2 security-index ──
+  {
+    // CLI path: contained on its real path, but the configured symlink is what runs (Volta shims read
+    // argv[0]; nvm's `node` sits beside the symlink, not beside its target).
+    if (process.platform !== "win32") {
+      const dir = nodeFs.realpathSync(nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), "refwright-cli-link-")));
+      try {
+        const realDir = nodePath.join(dir, "pkg");
+        const linkDir = nodePath.join(dir, "bin");
+        nodeFs.mkdirSync(realDir);
+        nodeFs.mkdirSync(linkDir);
+        const impl = nodePath.join(realDir, "impl.js");
+        nodeFs.writeFileSync(
+          impl,
+          `#!${process.execPath}\nprocess.stdin.resume();\nprocess.stdout.write(JSON.stringify({ type: "text", part: { text: process.argv[1] + "|" + process.env.PATH } }) + "\\n");\n`,
+          { mode: 0o755 }
+        );
+        const link = nodePath.join(linkDir, "opencode");
+        nodeFs.symlinkSync(impl, link);
+        setCliVaultRoot("");
+        const got = await runCli({ ...DEFAULT_SETTINGS, llmProvider: "opencode", llmModel: "", cliPath: link }, [{ role: "user", content: "hi" }], "sys");
+        const [ranAs, childPath] = got.split("|");
+        check(ranAs === link, `runCli: the configured symlink is what runs, not its target (${ranAs})`);
+        check(childPath.split(nodePath.delimiter).includes(linkDir) && !childPath.split(nodePath.delimiter).includes(realDir), "runCli: the symlink's folder is on the child's PATH, the target's is not");
+        // containment still follows the link to its real location
+        setCliVaultRoot(realDir);
+        let viaLink = "";
+        await runCli({ ...DEFAULT_SETTINGS, llmProvider: "opencode", llmModel: "", cliPath: link }, [{ role: "user", content: "hi" }], "sys").catch((e: Error) => { viaLink = e.message; });
+        check(/inside this vault/.test(viaLink), "runCli: a symlink into the vault is still refused");
+        // a configured path that does not resolve fails the check, with or without a vault root
+        for (const root of ["", realDir]) {
+          setCliVaultRoot(root);
+          let gone = "";
+          await assertExecutableAllowed("opencode", nodePath.join(linkDir, "nope", "opencode"), "CLI executable").catch((e: Error) => { gone = e.message; });
+          check(/does not point to an existing file/.test(gone), `assertExecutableAllowed: an unresolvable path fails (vault root "${root ? "set" : ""}")`);
+        }
+      } finally {
+        setCliVaultRoot("");
+        nodeFs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+
+    // API key origin: never "unbound" because of an unparseable URL
+    const keyed = { openaiApiKey: "k", openaiKeyOrigin: "https://openrouter.ai", openaiBaseUrl: "https://openrouter.ai/api/v1" };
+    check(openaiKey({ ...keyed, openaiKeyOrigin: "", openaiBaseUrl: "openrouter.ai/api/v1" }) === "", "openaiKey: a base URL that does not parse gets no key, even for a never-bound key");
+    check(openaiKey({ ...keyed, openaiBaseUrl: "not a url" }) === "", "openaiKey: a bound key is not sent to an unparseable URL either");
+    check(openaiKey({ ...keyed, openaiKeyOrigin: "", openaiBaseUrl: "" }) === "k", "openaiKey: a legacy key with the default base URL still works");
+    check(originToBind({ openaiBaseUrl: "openrouter.ai/api/v1" }) === INVALID_ORIGIN && originToBind({ openaiBaseUrl: "https://Example.com/v1" }) === "https://example.com", "originToBind: an unparseable URL gives the sentinel, never \"\"");
+    check(openaiKey({ ...keyed, openaiKeyOrigin: INVALID_ORIGIN }) === "", "openaiKey: a key entered while the URL was unparseable stays blocked after the URL is fixed");
+    check(/not a valid address/.test(openaiKeyMissing({ ...keyed, openaiBaseUrl: "nonsense" })) && /different base URL/.test(openaiKeyMissing({ ...keyed, openaiBaseUrl: "https://other.example/v1" })), "openaiKeyMissing: names an invalid URL separately from a changed host");
+    // loading: data.json origin (only present after a failed keychain write) wins; legacy adopts only a parseable URL
+    const base = { openaiBaseUrl: "https://openrouter.ai/api/v1" };
+    check(loadedKeyOrigin("k", "https://data.example", "https://keychain.example", base) === "https://keychain.example", "loadedKeyOrigin: the keychain copy wins over a (synced) data.json origin");
+    check(loadedKeyOrigin("k", "https://data.example", "", base) === "https://data.example", "loadedKeyOrigin: data.json origin used when the keychain has none");
+    check(loadedKeyOrigin("k", "", "https://keychain.example", base) === "https://keychain.example", "loadedKeyOrigin: otherwise the keychain's");
+    check(loadedKeyOrigin("k", "", "", base) === "https://openrouter.ai", "loadedKeyOrigin: a legacy key adopts the current base URL");
+    check(loadedKeyOrigin("k", "", "", { openaiBaseUrl: "half typed" }) === "", "loadedKeyOrigin: a legacy key is not bound to a URL that does not parse");
+    check(loadedKeyOrigin("", "", "", base) === "", "loadedKeyOrigin: no key, nothing to bind");
+
+    // provider cache follows the effective key: re-entering the key for the new host takes effect at once
+    {
+      const settings = { ...DEFAULT_SETTINGS, embeddingProvider: "openai" as const, embeddingModel: "m", openaiApiKey: "k", openaiKeyOrigin: "https://openrouter.ai", openaiBaseUrl: "https://other.example/v1" };
+      const app = { vault: { adapter: { getBasePath: () => "/nonexistent-refwright-test-vault" } }, metadataCache: {} };
+      const m = new IndexManager(app as never, { folder: () => "References" } as never, settings, "plugin");
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const priv = m as any;
+      priv.flush.cancel();
+      const blocked = priv.getProvider();
+      check(blocked === priv.getProvider(), "provider cache: unchanged settings reuse the provider");
+      settings.openaiKeyOrigin = "https://other.example"; // the user re-enters the same key string for the new host
+      check(priv.getProvider() !== blocked, "provider cache: the key becoming usable builds a new provider (no reload needed)");
+      await m.dispose();
+    }
+
+    // load: not searchable until every shard is read and checked; the ids must be the ones meta tracks
+    {
+      const DIM = 4;
+      const mkChunk = (id: string, ck: string, text: string) => ({ id, citekey: ck, title: ck, section: "abstract", year: 2020, tags: [] as string[], authors: [] as string[], text, embedText: "" });
+      const src = new VectorStore();
+      src.init(DIM, "m");
+      for (const ck of ["a", "b", "c"]) await src.addChunks([mkChunk(`${ck}#0`, ck, `word ${ck}`), mkChunk(`${ck}#1`, ck, `more ${ck}`)], [[1, 2, 3, 4], [4, 3, 2, 1]]);
+      const whole = await src.serialize();
+      const rows = JSON.parse(whole.docs) as Record<string, unknown>[];
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const live = new VectorStore() as any;
+      const readyBetween: boolean[] = [];
+      async function* shards() {
+        for (const part of [rows.slice(0, 2), rows.slice(2, 5), rows.slice(5)]) {
+          readyBetween.push(live.ready);
+          yield JSON.stringify(part);
+        }
+      }
+      await live.load(shards(), whole.vectors.slice(0), whole.meta);
+      check(readyBetween.join() === "false,false,false" && live.ready && live.count === 6, `load: not ready while shards are still loading (${readyBetween.join()}), ready after`);
+      const renamed = new VectorStore();
+      let err = "";
+      try { await renamed.load(JSON.stringify(rows.map((r) => ({ ...r, id: `${String(r.id)}x` }))), whole.vectors.slice(0), whole.meta); } catch (e) { err = e instanceof Error ? e.message : String(e); }
+      check(/desync/.test(err) && !renamed.ready && renamed.count === 0, `load: the right number of rows with other ids is a desync (${err})`);
+      const dupMeta = { ...whole.meta, chunkIds: { ...whole.meta.chunkIds, extra: ["a#0"] } };
+      let dupErr = "";
+      try { await new VectorStore().load(whole.docs, whole.vectors.slice(0), dupMeta); } catch (e) { dupErr = e instanceof Error ? e.message : String(e); }
+      check(dupErr.length > 0, "load: meta that lists one chunk id twice is rejected");
+    }
+
+    // a failed final rename leaves the destination's own meta.json in place
+    {
+      const disk = new Map<string, string | ArrayBuffer>();
+      const failRename = { on: false };
+      const mkIo = () => ({
+        exists: async (p: string) => disk.has(p) || [...disk.keys()].some((k) => k.startsWith(`${p}/`)),
+        mkdir: async () => undefined,
+        read: async (p: string) => disk.get(p) as string,
+        write: async (p: string, d: string) => void disk.set(p, d),
+        append: async (p: string, d: string) => void disk.set(p, ((disk.get(p) as string | undefined) ?? "") + d),
+        readBinary: async (p: string) => (disk.get(p) as ArrayBuffer).slice(0),
+        writeBinary: async (p: string, d: ArrayBuffer) => void disk.set(p, d),
+        list: async (dir: string) => ({ files: [...disk.keys()].filter((k) => k.startsWith(`${dir}/`) && !k.slice(dir.length + 1).includes("/")) }),
+        remove: async (p: string) => void disk.delete(p),
+        rename: async (a: string, b: string) => {
+          if (failRename.on && a.endsWith("meta.json.tmp") && b.endsWith("meta.json")) throw new Error("sync client holds meta.json");
+          disk.set(b, disk.get(a) as string);
+          disk.delete(a);
+        },
+      });
+      const io = mkIo();
+      const notes = new Map<string, Record<string, unknown>>();
+      for (const k of ["n1", "n2"]) notes.set(`References/${k}.md`, { citekey: k, title: k, abstract: `${k} abstract about discs` });
+      const file = (p: string) => Object.assign(new TFile(p), { stat: { mtime: 1 } });
+      const app = {
+        vault: {
+          adapter: Object.assign(io, { getBasePath: () => "/nonexistent-refwright-test-vault" }),
+          getMarkdownFiles: () => [...notes.keys()].map(file),
+          read: async (f: TFile) => `---\n${Object.entries(notes.get(f.path) ?? {}).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join("\n")}\n---\nbody\n`,
+          getAbstractFileByPath: (p: string) => (notes.has(p) ? file(p) : null),
+        },
+        metadataCache: { getFileCache: (f: TFile) => ({ frontmatter: notes.get(f.path) }) },
+      };
+      const m = new IndexManager(app as never, { folder: () => "References", getItem: () => null } as never, { ...DEFAULT_SETTINGS, embeddingProvider: "openai" as const, embeddingModel: "m", openaiApiKey: "k", queryExpansion: false, indexLocal: false }, "plugin");
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const priv = m as any;
+      priv.getProvider = () => ({ id: "fake:m", embed: async (texts: string[]) => texts.map((t) => [1, (t.length % 7) + 1, 2, 2]) });
+      priv.flush.cancel();
+      await m.rebuild();
+      // the destination already holds another computer's committed index
+      const theirs = '{"gen":"theirs"}';
+      disk.set("dest/meta.json", theirs);
+      disk.set("dest/docs-theirs.json", "[]");
+      priv.resolveLocation = async () => ({ io, dir: "dest" });
+      failRename.on = true;
+      const w = console.warn, er = console.error;
+      console.warn = console.error = () => undefined;
+      let msg = "";
+      try { await m.relocate(); } catch (e) { msg = e instanceof Error ? e.message : String(e); } finally { console.warn = w; console.error = er; }
+      failRename.on = false;
+      check(msg === "sync client holds meta.json", `failed move: the rename error reaches the caller (${msg})`);
+      check(disk.get("dest/meta.json") === theirs && !disk.has("dest/meta.json.bak"), "failed move: the destination's own meta.json is restored, no .bak left behind");
+      // and a move that succeeds replaces it and removes the backup
+      await m.relocate();
+      check(disk.get("dest/meta.json") !== theirs && !disk.has("dest/meta.json.bak") && !disk.has("dest/meta.json.tmp"), "move: success replaces meta.json and cleans up the backup and tmp");
+      await m.dispose();
+    }
+  }
+
 
 console.log(`unit: all ${passed} assertions passed`);
 }

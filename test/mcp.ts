@@ -1444,6 +1444,21 @@ async function bridgeRobustnessChecks(): Promise<void> {
     plantId(`${st.dev}:${st.ino}`);
     const same = await bridgeCall(bridgePath, vaultPath, { jsonrpc: "2.0", id: 5, method: "ping" });
     assert.equal(same.result?.text, text, "a discovery file for this very folder is used");
+
+    // ── 0.11.8 r2 security-index: a side with no usable inode id falls back to the real folder path ──
+    const plantReal = (extra: Record<string, unknown>): void => {
+      fs.rmSync(discovery, { force: true });
+      fs.writeFileSync(discovery, JSON.stringify({ port, token: "t", ...extra }), { mode: 0o600 });
+    };
+    plantReal({ vaultReal: path.join(root, "some-other-folder") });
+    const otherReal = await bridgeCall(bridgePath, vaultPath, { jsonrpc: "2.0", id: 6, method: "ping" });
+    assert.match(otherReal.error?.message ?? "", /unavailable/, "no inode id on the file: another folder's real path is refused");
+    plantReal({ vaultReal: fs.realpathSync.native(vaultPath) });
+    const sameReal = await bridgeCall(bridgePath, vaultPath, { jsonrpc: "2.0", id: 7, method: "ping" });
+    assert.equal(sameReal.result?.text, text, "no inode id on the file: this folder's real path is used");
+    plantReal({});
+    const legacy = await bridgeCall(bridgePath, vaultPath, { jsonrpc: "2.0", id: 8, method: "ping" });
+    assert.equal(legacy.result?.text, text, "a discovery file from an older plugin (no id, no path) is still used");
   } finally {
     await new Promise<void>((done) => server.close(() => done()));
     fs.rmSync(discovery, { force: true });

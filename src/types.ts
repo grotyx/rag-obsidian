@@ -198,17 +198,52 @@ export function originOf(url: string): string {
   }
 }
 
+/** Stored as the key's origin when it was entered while the base URL did not parse. It never equals
+ *  a real origin, so the key stays blocked until it is entered again against a valid URL. */
+export const INVALID_ORIGIN = "invalid-base-url";
+
+/** The origin to record for a key being entered now: the effective base URL's origin, or
+ *  `INVALID_ORIGIN` when that URL does not parse (never "", which would read as "not bound yet"). */
+export function originToBind(s: Pick<ScholarRagSettings, "openaiBaseUrl">): string {
+  return originOf((s.openaiBaseUrl || "").trim() || DEFAULT_SETTINGS.openaiBaseUrl) || INVALID_ORIGIN;
+}
+
+/** The origin to use after loading settings. The keychain copy wins: it is device-local like the key,
+ *  while data.json syncs and may carry another device's origin. data.json's copy (non-empty only after a
+ *  failed keychain write) is used only when the keychain has none; if the keychain copy is stale the key
+ *  is blocked until re-entered (fails closed). A key with neither (saved before origins existed) adopts
+ *  the current base URL, but only when that parses. ponytail: one-time upgrade risk accepted — if a
+ *  synced data.json changed the URL before this device upgraded, the old key is bound to the new host;
+ *  the alternative is making every existing user re-enter a working key. */
+export function loadedKeyOrigin(
+  key: string,
+  dataOrigin: string,
+  keychainOrigin: string,
+  s: Pick<ScholarRagSettings, "openaiBaseUrl">
+): string {
+  // The keychain copy wins: data.json syncs, so its origin may come from another device. It is used
+  // only when the keychain holds none (this device's keychain write failed, or no keychain).
+  const stored = keychainOrigin || dataOrigin || "";
+  if (!key || stored) return stored;
+  return originOf((s.openaiBaseUrl || "").trim() || DEFAULT_SETTINGS.openaiBaseUrl);
+}
+
 /** The OpenAI-compatible API key, but only for the origin it was saved for: a changed (or synced)
- *  base URL must not receive the previous host's key. "" when it would go elsewhere; a key with no
- *  recorded origin (never bound) is still sent, `loadSettings` binds it on startup. */
+ *  base URL must not receive the previous host's key, and a base URL that does not parse gets none.
+ *  A key with no recorded origin (saved before origins existed) is still sent; `loadSettings` binds it. */
 export function openaiKey(s: Pick<ScholarRagSettings, "openaiApiKey" | "openaiKeyOrigin" | "openaiBaseUrl">): string {
   if (!s.openaiApiKey) return "";
+  const current = originOf((s.openaiBaseUrl || "").trim() || DEFAULT_SETTINGS.openaiBaseUrl);
+  if (!current) return "";
   const bound = s.openaiKeyOrigin;
-  return !bound || bound === originOf((s.openaiBaseUrl || "").trim() || DEFAULT_SETTINGS.openaiBaseUrl) ? s.openaiApiKey : "";
+  return !bound || bound === current ? s.openaiApiKey : "";
 }
 
 /** Error text for a missing key, naming the cause when a key exists but belongs to another host. */
 export function openaiKeyMissing(s: Pick<ScholarRagSettings, "openaiApiKey" | "openaiKeyOrigin" | "openaiBaseUrl">): string {
+  if (s.openaiApiKey && !originOf((s.openaiBaseUrl || "").trim() || DEFAULT_SETTINGS.openaiBaseUrl)) {
+    return "The OpenAI base URL is not a valid address (use https://…) — fix it in Settings → Refwright, then enter the API key again";
+  }
   return s.openaiApiKey && !openaiKey(s)
     ? "The API key was saved for a different base URL — enter it again in Settings → Refwright → API key (OpenRouter or OpenAI)"
     : "API key not set — Settings → Refwright → API key (OpenRouter or OpenAI)";
