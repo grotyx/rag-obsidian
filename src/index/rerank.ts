@@ -2,7 +2,7 @@ import { requestUrl } from "obsidian";
 import { arr, num, rec } from "../util/json";
 import { LLMClient } from "../llm/client";
 import { DEFAULT_SETTINGS, isOpenRouter, ScholarRagSettings } from "../types";
-import { SearchHit } from "./store";
+import { SearchHit, SearchFilters, referenceAllowed } from "./store";
 import { yearFromIssued } from "./chunker";
 
 /** Chunks kept per reference, so one long paper (a stashed PDF full text splits into dozens
@@ -53,7 +53,7 @@ export interface CoupledLookup {
 
 /** The `Library.getItem` shape this module needs, for the same reason. */
 export interface CandidateLookup {
-  getItem(citekey: string): { title?: unknown; abstract?: unknown; issued?: unknown } | null;
+  getItem(citekey: string): { title?: unknown; abstract?: unknown; issued?: unknown; retracted?: unknown; include?: unknown; design?: unknown } | null;
 }
 
 /** Papers sharing at least this many references with an anchor hit count as "coupled". */
@@ -75,7 +75,7 @@ export function coupledCandidates(
   hits: SearchHit[],
   graph: CoupledLookup,
   library: CandidateLookup,
-  opts: { minShared?: number; maxPerHit?: number; anchorHits?: number } = {}
+  opts: { minShared?: number; maxPerHit?: number; anchorHits?: number; filters?: SearchFilters } = {}
 ): SearchHit[] {
   const minShared = opts.minShared ?? COUPLED_MIN_SHARED;
   const maxPerHit = opts.maxPerHit ?? COUPLED_MAX_PER_HIT;
@@ -90,6 +90,8 @@ export function coupledCandidates(
       const item = library.getItem(partner.citekey);
       const abstract = typeof item?.abstract === "string" ? item.abstract : "";
       if (!abstract) continue; // nothing for the reranker to actually judge — skip it
+      // The graph knows nothing of the reference-level filters (retracted / included / design).
+      if (opts.filters && !referenceAllowed(opts.filters, item)) continue;
       added.add(partner.citekey);
       out.push({
         id: `${partner.citekey}#coupled`,

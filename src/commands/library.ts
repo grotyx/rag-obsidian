@@ -7,6 +7,7 @@ import { detectId, fetchMetadata } from "../ingest/metadata";
 import { mapPool, POOL_WIDTH } from "../util/pool";
 import { startBatch } from "../ui/progress";
 import { str, text, numLike, tagKey, tagsOf } from "../util/json";
+import { safeFileComponent } from "../util/sanitize";
 
 /** Write a Dataview-powered dashboard note (live, sortable). Falls back to a static table. */
 export async function buildDashboard(plugin: ScholarRagPlugin): Promise<void> {
@@ -253,8 +254,8 @@ export async function exportLibrary(plugin: ScholarRagPlugin, format: ExportForm
   }
   const ext = format === "bibtex" ? "bib" : format === "ris" ? "ris" : "json";
   const path = normalizePath(`library.${ext}`);
-  await plugin.writeAndOpen(path, exportRefs(refs, format));
-  new Notice(`Exported ${refs.length} references → ${path}`);
+  const written = await plugin.writeAndOpen(path, exportRefs(refs, format), { keepExisting: true });
+  new Notice(`Exported ${refs.length} references → ${written}`);
 }
 
 /** Export the in-library citation graph as a Mermaid diagram note. */
@@ -303,5 +304,5 @@ export async function suggestRelated(plugin: ScholarRagPlugin): Promise<void> {
     });
   const citekey = text(r.fm.citekey);
   const out = `# Related to ${citekey}\n\n${rel.length} related works (OpenAlex), most-cited first:\n\n${lines.join("\n")}\n`;
-  await plugin.writeAndOpen(`Related to ${citekey}.md`, out);
+  await plugin.writeAndOpen(`Related to ${safeFileComponent(citekey)}.md`, out);
 }

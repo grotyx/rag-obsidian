@@ -64,7 +64,7 @@ import { McpVault } from "./src/mcp/vault";
 import { McpService, mcpToolsFor } from "./src/mcp/service";
 import { assertVaultPath, McpHttpServer, McpServerStatus } from "./src/mcp/http";
 import { str, rec, text } from "./src/util/json";
-import { safeFileName } from "./src/util/sanitize";
+import { numberedPath, safeFileName } from "./src/util/sanitize";
 import { compileMcpManuscript } from "./src/write/manuscript";
 
 const LEGACY_PLUGIN_ID = "rag-obsidian";
@@ -929,8 +929,12 @@ export default class ScholarRagPlugin extends Plugin {
     await this.saveSettings();
   }
 
-  async writeAndOpen(rawPath: string, content: string): Promise<void> {
-    const path = normalizePath(safeFileName(rawPath)); // basenames come from citekeys / titles
+  /** Write `content` to `rawPath` and open it. A regenerated report overwrites its earlier run;
+   *  `keepExisting` (compiled manuscript, library export) writes `name (2).ext` instead, so a
+   *  hand-edited file is never lost. Returns the path written. */
+  async writeAndOpen(rawPath: string, content: string, opts: { keepExisting?: boolean } = {}): Promise<string> {
+    let path = normalizePath(safeFileName(rawPath)); // basenames come from citekeys / titles
+    if (opts.keepExisting) path = numberedPath(path, (p) => !!this.app.vault.getAbstractFileByPath(p));
     const existing = this.app.vault.getAbstractFileByPath(path);
     let file: TFile;
     if (existing instanceof TFile) {
@@ -940,6 +944,7 @@ export default class ScholarRagPlugin extends Plugin {
       file = await this.app.vault.create(path, content);
     }
     await this.app.workspace.getLeaf(true).openFile(file);
+    return path;
   }
 
   /** The active note if it is a reference note (has a `citekey`), else null (with a notice). */

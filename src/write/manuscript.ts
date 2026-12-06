@@ -18,6 +18,8 @@ export interface CompiledManuscript {
   content: string;
   cited: string[];
   missing: string[];
+  /** A style was requested but could not render, so the lightweight formatter wrote the labels. */
+  fallback: boolean;
 }
 
 export interface CompileInput {
@@ -102,6 +104,7 @@ export async function renderCompiledManuscript(input: CompileInput): Promise<Com
       // A style failure uses the same lightweight fallback as the Obsidian command.
     }
   }
+  const fallback = !references && !!input.styleId;
   if (!references) {
     body = replace(input.content, (key) => {
       const item = input.getItem(key);
@@ -114,6 +117,7 @@ export async function renderCompiledManuscript(input: CompileInput): Promise<Com
     content: `${base ? base + "\n\n" : ""}## References\n\n${references}\n${tail}`,
     cited: keys,
     missing,
+    fallback,
   };
 }
 

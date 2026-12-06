@@ -71,6 +71,18 @@ export async function updateBibliography(plugin: ScholarRagPlugin): Promise<void
   );
 }
 
+/** What a compile/export Notice must not leave out: citekeys that stayed `[@key]` (not in the
+ *  library) and a style that failed, so the plain formatter wrote the labels and list. */
+function manuscriptWarnings(r: { missing: string[]; fallback: boolean }): string {
+  const parts: string[] = [];
+  if (r.missing.length) {
+    const shown = r.missing.slice(0, 5).join(", ");
+    parts.push(`${r.missing.length} citation(s) not in the library, left as written: ${shown}${r.missing.length > 5 ? ", …" : ""}`);
+  }
+  if (r.fallback) parts.push("citation style unavailable; used the plain formatter");
+  return parts.length ? ` — ${parts.join("; ")}` : "";
+}
+
 /** Produce a sibling "(compiled)" note: [@citekey] resolved to in-text labels + a References list. */
 export async function compileManuscript(plugin: ScholarRagPlugin): Promise<void> {
   const file = plugin.app.workspace.getActiveFile();
@@ -92,8 +104,8 @@ export async function compileManuscript(plugin: ScholarRagPlugin): Promise<void>
     return;
   }
   const outPath = normalizePath(file.path.replace(/\.md$/i, "") + " (compiled).md");
-  await plugin.writeAndOpen(outPath, rendered.content);
-  new Notice(`Compiled → ${outPath}`);
+  const written = await plugin.writeAndOpen(outPath, rendered.content, { keepExisting: true });
+  new Notice(`Compiled → ${written}` + manuscriptWarnings(rendered), rendered.missing.length || rendered.fallback ? 15000 : undefined);
 }
 
 /** Compile the active note (same core as `compileManuscript`) and convert it straight to a
@@ -138,7 +150,10 @@ export async function exportManuscriptDocx(plugin: ScholarRagPlugin): Promise<vo
     const noteDir = adapter.getFullPath(file.parent?.path ?? "");
     await exportDocx(stripFrontmatter(rendered.content), outAbsPath, pandocPath, noteDir);
     const renamed = outRelPath !== normalizePath(stem + ".docx");
-    new Notice(`Exported → ${outRelPath}` + (renamed ? " (the earlier .docx was kept)" : ""));
+    new Notice(
+      `Exported → ${outRelPath}` + (renamed ? " (the earlier .docx was kept)" : "") + manuscriptWarnings(rendered),
+      rendered.missing.length || rendered.fallback ? 15000 : undefined
+    );
   } catch (e) {
     new Notice(`Export failed: ${e instanceof Error ? e.message : String(e)}`);
   } finally {
@@ -298,7 +313,7 @@ async function suggestFor(
   try {
     // Retrieve well past topK: `rankHits` keeps one row per reference, and a full-text-indexed
     // paper can easily own all topK chunks — the modal would then offer a single reference.
-    hits = rankHits(await plugin.indexManager.search(text, {}, plugin.settings.topK * 5));
+    hits = rankHits(await plugin.indexManager.search(text, { excludeRetracted: true }, plugin.settings.topK * 5));
   } catch (e) {
     new Notice(`Search failed: ${e instanceof Error ? e.message : String(e)}`);
     return;

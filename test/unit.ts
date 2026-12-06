@@ -4483,6 +4483,72 @@ check(
   globalThis.fetch = realFetch;
 }
 
+// ── 0.11.8 writing ──
+{
+  const { citeTrigger, anchorNumbers, markDanglingAnchors, historyAnchors } = await import("../src/cite/bibliography");
+  const { numberedPath } = await import("../src/util/sanitize");
+  const { coupledCandidates } = await import("../src/index/rerank");
+
+  // splitAtReferences: a heading right after References keeps its section (LF and CRLF)
+  for (const nl of ["\n", "\r\n"]) {
+    const tag = nl === "\n" ? "LF" : "CRLF";
+    const appendix = `## Appendix${nl}${nl}Table 1${nl}`;
+    const doc = `Body${nl}${nl}## References${nl}## Appendix${nl}${nl}Table 1${nl}`;
+    const r = splitAtReferences(doc);
+    check(r.base === "Body" && r.tail.replace(/^\r?\n/, "") === appendix, `splitAtReferences ${tag}: appendix directly after References survives (${JSON.stringify(r)})`);
+    const r2 = splitAtReferences(`Body${nl}${nl}## References${nl}${nl}- old${nl}${nl}## Appendix${nl}${nl}Table 1${nl}`);
+    check(r2.base === "Body" && r2.tail.replace(/^\r?\n/, "") === appendix, `splitAtReferences ${tag}: appendix after a filled list survives`);
+  }
+  check(splitAtReferences("Body\n\n## References\n").tail === "", "splitAtReferences: References as the last heading has no tail");
+
+  // numberedPath
+  const taken = new Set(["a/x (compiled).md", "a/x (compiled) (2).md", "library.bib"]);
+  check(numberedPath("a/x (compiled).md", (p) => taken.has(p)) === "a/x (compiled) (3).md", "numberedPath: skips taken numbers");
+  check(numberedPath("library.json", (p) => taken.has(p)) === "library.json", "numberedPath: free path unchanged");
+  check(numberedPath("library.bib", (p) => taken.has(p)) === "library (2).bib", "numberedPath: root file keeps its extension");
+
+  // citeTrigger
+  const t1 = citeTrigger("text @sm");
+  check(!!t1 && t1.query === "sm" && t1.wrap && !t1.bracket && !t1.suppress && t1.at === 5, "citeTrigger: plain @");
+  const t2 = citeTrigger("see [@a; @k");
+  check(!!t2 && t2.query === "k" && !t2.wrap && t2.at === 9, `citeTrigger: inside a cluster inserts bare (${JSON.stringify(t2)})`);
+  const t3 = citeTrigger("[@k");
+  check(!!t3 && t3.wrap && t3.bracket && t3.at === 1, "citeTrigger: typed [ is absorbed");
+  const t4 = citeTrigger("as shown -@k");
+  check(!!t4 && t4.suppress && t4.wrap && t4.at === 9 && t4.query === "k", `citeTrigger: -@ author-suppressed (${JSON.stringify(t4)})`);
+  const t5 = citeTrigger("[see @a, p. 3; -@k");
+  check(!!t5 && t5.suppress && !t5.wrap && t5.query === "k", "citeTrigger: -@ inside a cluster");
+  check(citeTrigger("[@a] and @k")?.wrap === true, "citeTrigger: after a closed cluster starts a new one");
+  check(citeTrigger("mail me@host") === null && citeTrigger("a-@k") === null, "citeTrigger: e-mail and word-glued -@ do not trigger");
+  check(citeTrigger("[@a;@k")?.wrap === false, "citeTrigger: ; without a space");
+
+  // summary block ends only at # / ## headings
+  const sb = replaceSummaryBlock("## Summary\n\nold\n\n### Methods\n\nmore\n\n## Notes\n\nkeep\n", ["## Summary", "", "new"]);
+  check(sb === "## Summary\n\nnew\n\n## Notes\n\nkeep\n", `summaryBlock: ### subheading belongs to the summary (${JSON.stringify(sb)})`);
+  check((extractSummaryBlock("## Summary\n\nx\n\n### Methods\n\ny\n\n## Notes\n") ?? "").includes("### Methods"), "extractSummaryBlock: keeps ### subheadings");
+
+  // chat anchors: lists and ranges
+  check(JSON.stringify(anchorNumbers("[1, 3]")) === "[1,3]" && JSON.stringify(anchorNumbers("[1–3]")) === "[1,2,3]" && JSON.stringify(anchorNumbers("[2-3]")) === "[2,3]", "anchorNumbers: list and range");
+  check(anchorNumbers("[2020]") === null && anchorNumbers("[2019–2021]") === null && anchorNumbers("[3-1]") === null, "anchorNumbers: years and backwards ranges are not anchors");
+  const ks = ["a", "b", "c"];
+  check(anchorsToCitekeys("x [1, 3] y [1–2] z [2][3]", ks) === "x [@a; @c] y [@a; @b] z [@b; @c]", "anchorsToCitekeys: list, range, adjacent");
+  check(anchorsToCitekeys("x [1, 9] [2020] [2019–2021] [1–9]", ks) === "x [1, 9] [2020] [2019–2021] [1–9]", "anchorsToCitekeys: unknown number or year leaves the run as written");
+  check(markDanglingAnchors("a [1] b [4] c [2, 7] d [2020] e `[9]`", 3) === "a [1] b [?] c [2][?] d [2020] e `[9]`", "markDanglingAnchors: out of range becomes [?], years and code stay");
+  check(historyAnchors("p [1, 2] q [5] r [2020]", ["a", "b"]) === "p [@a; @b] q  r [2020]" && historyAnchors("p [1–2]") === "p ", "historyAnchors: resolves lists / ranges, strips unknowns");
+
+  // coupled candidates honour the reference filters (retracted paper must not slip in)
+  const mkHit = (citekey: string) => ({ id: citekey, citekey, title: citekey, section: "abstract", year: 2020, text: "t", score: 1 });
+  const items: Record<string, { title: string; abstract: string; retracted?: boolean; include?: string }> = {
+    ok: { title: "ok", abstract: "x" },
+    bad: { title: "bad", abstract: "x", retracted: true },
+  };
+  const graph = { coupled: () => [{ citekey: "bad", shared: 5 }, { citekey: "ok", shared: 4 }] };
+  const lib = { getItem: (k: string) => items[k] ?? null };
+  check(coupledCandidates([mkHit("seed")], graph, lib).map((h) => h.citekey).join() === "bad,ok", "coupledCandidates: unfiltered keeps neighbours");
+  check(coupledCandidates([mkHit("seed")], graph, lib, { maxPerHit: 5, filters: { excludeRetracted: true } }).map((h) => h.citekey).join() === "ok", "coupledCandidates: excludeRetracted drops the retracted neighbour");
+  check(coupledCandidates([mkHit("seed")], graph, lib, { filters: { included: true } }).length === 0, "coupledCandidates: included filter drops unscreened neighbours");
+}
+
 console.log(`unit: all ${passed} assertions passed`);
 }
 

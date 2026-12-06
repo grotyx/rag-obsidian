@@ -207,16 +207,82 @@ export function resolveCluster<T>(keys: string[], lookup: (key: string) => T | n
   return out;
 }
 
-/** Rewrite an answer's `[n]` source anchors into Pandoc `[@citekey]` clusters, so a saved chat
- *  answer is a citable draft that "Update bibliography" understands. `citekeys[n-1]` is the
- *  source behind `[n]`; adjacent anchors (`[1][3]`) collapse into one cluster. A run holding any
- *  unknown number is left exactly as written (same all-or-nothing rule as `resolveCluster`), and
- *  anchors inside code are skipped, like `replaceCitations`. */
+/** Source anchors are small ([1]…[k]); a number at/above this is a year ("[2020]"), never an
+ *  anchor. Libraries with ≥1000 cited sources in one answer would break this. */
+export const YEAR_BRACKET_MIN = 1000;
+
+/** One answer anchor bracket: `[3]`, `[1, 3]`, `[1–3]` (comma list and/or range). */
+export const ANCHOR_BRACKET = /\[\d+(?:\s*[,–-]\s*\d+)*\]/g;
+
+/** The source numbers one anchor bracket names (`[1, 3]` → 1, 3; `[1–3]` → 1, 2, 3), or null
+ *  when it is not an anchor: year-sized numbers (`[2020]`, `[2019–2021]`) or a backwards range. */
+export function anchorNumbers(bracket: string): number[] | null {
+  const out: number[] = [];
+  for (const part of bracket.slice(1, -1).split(",")) {
+    const m = part.trim().match(/^(\d+)(?:\s*[–-]\s*(\d+))?$/);
+    if (!m) return null;
+    const lo = parseInt(m[1], 10);
+    const hi = m[2] ? parseInt(m[2], 10) : lo;
+    if (hi < lo || hi >= YEAR_BRACKET_MIN) return null;
+    for (let n = lo; n <= hi; n++) out.push(n);
+  }
+  return out;
+}
+
+/** Rewrite an answer's source anchors (`[n]`, `[1, 3]`, `[1–3]`) into Pandoc `[@citekey]`
+ *  clusters, so a saved chat answer is a citable draft that "Update bibliography" understands.
+ *  `citekeys[n-1]` is the source behind `[n]`; adjacent anchors (`[1][3]`) collapse into one
+ *  cluster. A run holding any unknown number is left exactly as written (same all-or-nothing
+ *  rule as `resolveCluster`), and anchors inside code are skipped, like `replaceCitations`. */
 export function anchorsToCitekeys(text: string, citekeys: string[]): string {
-  return replaceOutsideCode(text, /(?:\[\d+\])+/g, (m) => {
-    const keys = resolveCluster(m[0].match(/\d+/g) ?? [], (d) => citekeys[parseInt(d, 10) - 1] ?? null);
+  return replaceOutsideCode(text, new RegExp(`(?:${ANCHOR_BRACKET.source})+`, "g"), (m) => {
+    const nums = (m[0].match(new RegExp(ANCHOR_BRACKET.source, "g")) ?? []).map(anchorNumbers);
+    if (nums.some((n) => !n)) return null;
+    const keys = resolveCluster((nums.flat() as number[]).map(String), (d) => citekeys[Number(d) - 1] ?? null);
     return keys ? `[${keys.map((k) => `@${k}`).join("; ")}]` : null;
   });
+}
+
+/** An earlier assistant turn's anchors made stable for the next prompt: each `[n]`, `[1, 3]`,
+ *  `[1–3]` becomes a `[@citekey; …]` label from that turn's source order; numbers it cannot
+ *  resolve (or any anchor, when the turn has no source order) are stripped so they cannot collide
+ *  with the current numbering. Year-like brackets stay. */
+export function historyAnchors(content: string, turnSources?: string[]): string {
+  return replaceOutsideCode(content, new RegExp(ANCHOR_BRACKET.source, "g"), (m) => {
+    const nums = anchorNumbers(m[0]);
+    if (!nums) return null;
+    const keys = nums.map((n) => turnSources?.[n - 1]).filter((k): k is string => !!k);
+    return keys.length ? `[${keys.map((k) => `@${k}`).join("; ")}]` : "";
+  });
+}
+
+/** Mark anchors that point past the source list: every number outside 1..`count` becomes a
+ *  visible `[?]` (the valid ones of `[1, 9]` stay as `[1]`), so a wrong citation is seen
+ *  instead of silently vanishing. Year-sized brackets and code are left alone. */
+export function markDanglingAnchors(text: string, count: number): string {
+  return replaceOutsideCode(text, new RegExp(ANCHOR_BRACKET.source, "g"), (m) => {
+    const nums = anchorNumbers(m[0]);
+    if (!nums || nums.every((n) => n >= 1 && n <= count)) return null;
+    return nums.map((n) => (n >= 1 && n <= count ? `[${n}]` : "[?]")).join("");
+  });
+}
+
+/** What the `@` autocomplete should do with the text before the cursor, or null when no
+ *  citation is being typed. `at` is where the typed `@` (or `-@`) starts; `query` what follows.
+ *  `wrap` = a fresh `[@key]` is inserted (`bracket`: a `[` the user already typed sits right
+ *  before `at` and is replaced too); `!wrap` = the cursor is inside an open bracket
+ *  (`[@a; @k`, `[see @k`), so only `@key` goes in — nested brackets would break the cluster.
+ *  `suppress` = the author-suppressed `-@` form. */
+export function citeTrigger(
+  before: string
+): { query: string; at: number; wrap: boolean; bracket: boolean; suppress: boolean } | null {
+  const m = before.match(/(^|[\s([;])(-?)@([^\s\]@;]*)$/);
+  if (!m) return null;
+  const at = m.index! + m[1].length;
+  const bracket = m[1] === "[";
+  const head = before.slice(0, at);
+  const open = head.lastIndexOf("[") > head.lastIndexOf("]");
+  return { query: m[3], at, wrap: bracket || !open, bracket, suppress: m[2] === "-" };
 }
 
 /** Rewrite `[@key]` citations under a citekey rename map (merge-duplicates' loser → keeper).
@@ -264,12 +330,13 @@ export function buildBibliography(citekeys: string[], library: Library, style: C
 export function splitAtReferences(content: string): { base: string; tail: string } {
   const code = codeRanges(content);
   const inCode = (i: number) => code.some(([a, b]) => i >= a && i < b);
-  const heading = /(^|\n)#{1,6}\s+References[ \t]*(\n|$)/gi;
+  const heading = /(^|\n)#{1,6}\s+References[ \t]*\r?(\n|$)/gi;
   let m: RegExpExecArray | null;
   while ((m = heading.exec(content)) !== null && inCode(m.index + m[1].length)) heading.lastIndex = m.index + 1;
   if (!m) return { base: content.replace(/\s+$/, ""), tail: "" };
   const nextRe = /\n#{1,6}[ \t]/g;
-  nextRe.lastIndex = m.index + m[0].length;
+  // From the heading's own newline: a directly following heading starts with that very `\n`.
+  nextRe.lastIndex = m.index + m[0].length - (m[0].endsWith("\n") ? 1 : 0);
   let next: RegExpExecArray | null;
   while ((next = nextRe.exec(content)) !== null && inCode(next.index + 1)) nextRe.lastIndex = next.index + 1;
   return {
@@ -319,7 +386,7 @@ function summaryBlockRange(content: string): { start: number; end: number } | nu
   let cur = m.index + m[0].length;
   for (;;) {
     // From cur - 1: the heading's own newline may be the one the next heading needs.
-    const next = content.slice(Math.max(cur - 1, 0)).search(/\n#{1,6}[ \t]+/);
+    const next = content.slice(Math.max(cur - 1, 0)).search(/\n#{1,2}[ \t]+/);
     if (next < 0) return { start, end: content.length };
     const at = Math.max(cur - 1, 0) + next + 1;
     // The KR heading is the block's own second half — keep walking past it.

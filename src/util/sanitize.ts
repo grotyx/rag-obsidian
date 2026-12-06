@@ -28,6 +28,15 @@ export function safeFileName(rawPath: string): string {
   return rawPath.slice(0, slash + 1) + (base || "untitled.md");
 }
 
+/** `a/b.md` -> `a/b (2).md`, `(3)`, … — the first path `exists` says is free (`path` itself when
+ *  it is). The numbering the Word export uses, so no export ever overwrites an earlier one. */
+export function numberedPath(path: string, exists: (p: string) => boolean): string {
+  if (!exists(path)) return path;
+  const dot = path.lastIndexOf(".");
+  const [stem, ext] = dot > path.lastIndexOf("/") + 1 ? [path.slice(0, dot), path.slice(dot)] : [path, ""];
+  for (let n = 2; ; n++) if (!exists(`${stem} (${n})${ext}`)) return `${stem} (${n})${ext}`;
+}
+
 /** `<folder>/<date> <question>.md` for "Save as note": the question is one file-name component,
  *  so "L4/5 stenosis?" stays in `folder` instead of becoming `folder/<date> L4/5 stenosis-.md`. */
 export function chatNotePath(folder: string, date: string, question: string): string {

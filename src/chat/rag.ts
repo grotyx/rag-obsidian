@@ -5,6 +5,7 @@ import { Library } from "../data/library";
 import { LLMClient, ChatMessage } from "../llm/client";
 import { formatCitation } from "../cite/format";
 import { ScholarRagSettings } from "../types";
+import { historyAnchors, markDanglingAnchors } from "../cite/bibliography";
 
 /** A chat-history message; assistant turns may carry the citekeys (in [n] order)
  *  of the sources they were generated against, so anchors stay resolvable. */
@@ -14,10 +15,6 @@ export interface ChatTurn extends ChatMessage {
    *  answer still shows the scope it was answered in. Absent = unfiltered. */
   filterSummary?: string;
 }
-
-/** Source anchors are small ([1]…[k]); a bracket at/above this is a year ("[2020]"),
- *  never an anchor. Libraries with ≥1000 cited sources in one answer would break this. */
-const YEAR_BRACKET_MIN = 1000;
 
 export interface AnswerSource {
   n: number;
@@ -72,7 +69,7 @@ export class RagChat {
       // the user asked for that scope specifically.
       const candidates =
         this.citationGraph?.size && !scoped
-          ? pool.concat(coupledCandidates(pool, this.citationGraph, this.library))
+          ? pool.concat(coupledCandidates(pool, this.citationGraph, this.library, { filters }))
           : pool;
       hits = (await rerankHits(query, candidates, this.settings)).slice(0, k);
     } else {
@@ -119,13 +116,7 @@ export class RagChat {
     // current numbering.
     const cleanHistory: ChatMessage[] = history.map((m) => {
       if (m.role !== "assistant") return { role: m.role, content: m.content };
-      const turnSources = m.sources;
-      const content = m.content.replace(/\[(\d+)\]/g, (match: string, d: string) => {
-        const n = parseInt(d, 10);
-        if (n >= YEAR_BRACKET_MIN) return match;
-        const ck = turnSources?.[n - 1];
-        return ck ? `[@${ck}]` : "";
-      });
+      const content = historyAnchors(m.content, m.sources);
       return { role: m.role, content };
     });
 
@@ -141,13 +132,9 @@ export class RagChat {
       noReasoning: true,
     });
 
-    // Drop dangling anchors (n outside 1..sources) so the UI never maps them —
-    // but keep year-like brackets (see YEAR_BRACKET_MIN).
-    const text = raw.replace(/\[(\d+)\]/g, (m: string, d: string) => {
-      const n = parseInt(d, 10);
-      if (n >= YEAR_BRACKET_MIN) return m;
-      return n >= 1 && n <= order.length ? m : "";
-    });
+    // Mark dangling anchors (n outside 1..sources) as [?]: the UI never maps them and the
+    // reader sees something was wrong. Year-like brackets are kept.
+    const text = markDanglingAnchors(raw, order.length);
 
     const style = this.settings.citeStyle;
     const sources: AnswerSource[] = order.map((ck, i) => {

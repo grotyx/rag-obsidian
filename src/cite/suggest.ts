@@ -8,6 +8,7 @@ import {
 } from "obsidian";
 import type ScholarRagPlugin from "../../main";
 import { RefEntry } from "../data/library";
+import { citeTrigger } from "./bibliography";
 
 /** Type `@` in any note → autocomplete library citekeys → inserts `[@citekey]`. */
 export class CitationSuggest extends EditorSuggest<RefEntry> {
@@ -17,13 +18,12 @@ export class CitationSuggest extends EditorSuggest<RefEntry> {
 
   onTrigger(cursor: EditorPosition, editor: Editor, _file: TFile | null): EditorSuggestTriggerInfo | null {
     const line = editor.getLine(cursor.line).slice(0, cursor.ch);
-    const m = line.match(/(?:^|[\s([])@([^\s\]@;]*)$/);
-    if (!m) return null;
-    const query = m[1];
+    const t = citeTrigger(line);
+    if (!t) return null;
     return {
-      start: { line: cursor.line, ch: cursor.ch - query.length - 1 },
+      start: { line: cursor.line, ch: t.at },
       end: cursor,
-      query,
+      query: t.query,
     };
   }
 
@@ -46,11 +46,18 @@ export class CitationSuggest extends EditorSuggest<RefEntry> {
     if (!ctx) return;
     let { start, end } = ctx;
     const line = ctx.editor.getLine(start.line);
-    if (line[start.ch - 1] === "[") {
+    const t = citeTrigger(line.slice(0, end.ch));
+    if (!t) return;
+    const key = `${t.suppress ? "-" : ""}@${e.citekey}`;
+    if (!t.wrap) {
+      ctx.editor.replaceRange(key, start, end); // inside an open `[…]`: no nested brackets
+      return;
+    }
+    if (t.bracket) {
       // user already typed '[' (and maybe ']') — replace them so we don't double-bracket
       start = { line: start.line, ch: start.ch - 1 };
       if (line[end.ch] === "]") end = { line: end.line, ch: end.ch + 1 };
     }
-    ctx.editor.replaceRange(`[@${e.citekey}]`, start, end);
+    ctx.editor.replaceRange(`[${key}]`, start, end);
   }
 }
