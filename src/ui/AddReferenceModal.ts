@@ -1,6 +1,6 @@
 import { App, ButtonComponent, Modal, Notice, Setting, TextComponent } from "obsidian";
 import type ScholarRagPlugin from "../../main";
-import { detectId, fetchMetadata } from "../ingest/metadata";
+import { detectId, fetchMetadata, itemFromWork } from "../ingest/metadata";
 import { resolveWork } from "../graph/openalex";
 import { CSLItem } from "../types";
 
@@ -112,10 +112,7 @@ export class AddReferenceModal extends Modal {
           new Notice("No match — paste a DOI / PMID / arXiv ID, or refine the title");
           return;
         }
-        const sub = detectId(w.doi || w.pmid || "");
-        item = sub.kind === "unknown"
-          ? { type: "article-journal", title: w.title, openalex_id: w.openalexId }
-          : await fetchMetadata(sub, this.plugin.settings.pubmedApiKey);
+        item = await itemFromWork(w, this.plugin.settings.pubmedApiKey, this.plugin.settings.openalexMailto);
       } else {
         item = await fetchMetadata(id, this.plugin.settings.pubmedApiKey, this.plugin.settings.openalexMailto);
       }

@@ -1,6 +1,6 @@
 import { App, Modal, Notice, Setting } from "obsidian";
 import type ScholarRagPlugin from "../../main";
-import { parseLibrary } from "../ingest/import";
+import { importSummary, parseLibrary } from "../ingest/import";
 import { fetchZoteroCollections, fetchZoteroItems } from "../ingest/zotero";
 import type { CSLItem } from "../types";
 
@@ -133,7 +133,8 @@ export class ImportModal extends Modal {
     const notice = new Notice(`Importing 0/${items.length}…`, 0);
     let added = 0;
     let skipped = 0;
-    for (const item of items) {
+    const failures: { pos: number; title: string; reason: string }[] = [];
+    for (const [i, item] of items.entries()) {
       try {
         const dup = this.plugin.library.findDuplicate(item);
         if (dup) {
@@ -142,13 +143,15 @@ export class ImportModal extends Modal {
           await this.plugin.library.createReference(item);
           added++;
         }
-        notice.setMessage(`Importing ${added + skipped}/${items.length}…`);
+        notice.setMessage(`Importing ${added + skipped + failures.length}/${items.length}…`);
       } catch (e) {
         console.error("[Refwright] import failed", e);
+        failures.push({ pos: i + 1, title: item.title ?? "", reason: e instanceof Error ? e.message : String(e) });
+        notice.setMessage(`Importing ${added + skipped + failures.length}/${items.length}…`);
       }
     }
     notice.hide();
-    new Notice(`Imported ${added} reference${added === 1 ? "" : "s"}${skipped ? `, skipped ${skipped} duplicate(s)` : ""}.`);
+    new Notice(importSummary(added, skipped, failures), failures.length ? 20000 : undefined);
     this.close();
   }
 

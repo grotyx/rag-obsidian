@@ -6,16 +6,21 @@ import { detectId } from "../ingest/metadata";
 export function captureId(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   // eslint-disable-next-line no-control-regex -- stripping control characters is the point
-  const s = raw.replace(/[\u0000-\u001f\u007f]/g, "").trim();
-  if (!s || s.length > 300) return null;
-  const id = detectId(s);
-  switch (id.kind) {
-    case "doi": return id.value;
-    case "pmid": return `pmid:${id.value}`;
-    case "arxiv": return `arxiv:${id.value}`;
-    case "openalex": return id.value;
-    default: return null;
+  let s = raw.replace(/[\u0000-\u001f\u007f]/g, "").trim();
+  if (!s || s.length > 4000) return null; // generous cap on the raw link; the 300 cap applies to the cleaned id below
+  if (/^https?:/i.test(s)) {
+    try { s = decodeURIComponent(s.replace(/[?#].*$/, "")); } catch { /* keep it encoded */ }
   }
+  const id = detectId(s);
+  let out: string | null;
+  switch (id.kind) {
+    case "doi": out = id.value; break;
+    case "pmid": out = `pmid:${id.value}`; break;
+    case "arxiv": out = `arxiv:${id.value}`; break;
+    case "openalex": out = id.value; break;
+    default: out = null;
+  }
+  return out && out.length <= 300 ? out : null;
 }
 
 export const MAX_PDF_BYTES = 200 * 1024 * 1024;

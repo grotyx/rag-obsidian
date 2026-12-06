@@ -17,7 +17,7 @@ import { VectorStore, docPartName } from "../src/index/store";
 import { TextIndex, tokenize } from "../src/index/textIndex";
 import { create, insertMultiple, search, MODE_HYBRID_SEARCH, AnyOrama, SearchParams } from "@orama/orama";
 
-import { parseLibrary } from "../src/ingest/import";
+import { importSummary, parseLibrary } from "../src/ingest/import";
 import { parseCollections, parseCslPage } from "../src/ingest/zotero";
 import "./dom-shim"; // globalThis.DOMParser for fetchPubmedRecord's XML path
 import { cleanDoi, detectId, splitName, parsePubDate, esummaryToItem, extractAbstractXml, fetchMetadata } from "../src/ingest/metadata";
@@ -4272,17 +4272,17 @@ check(
   check(captureId("10.1038/ab\u0000c\n") === "10.1038/abc", "captureId: control characters are stripped");
   const taken = new Set(["PDFs/a.pdf", "PDFs/a 1.pdf"]);
   check(uniquePath("PDFs", "a", "pdf", (p) => taken.has(p)) === "PDFs/a 2.pdf" && uniquePath("PDFs", "b", "pdf", (p) => taken.has(p)) === "PDFs/b.pdf", "uniquePath: first free name, existing files untouched");
-  const meta = (m: Record<string, string>) => ({ querySelector: (sel: string) => { const n = /name="([^"]+)"/.exec(sel)?.[1]; return n && m[n] ? { content: m[n] } : null; } });
+  const meta = (m: Record<string, string | string[]>) => ({ querySelectorAll: (sel: string) => { const n = /name="([^"]+)"/.exec(sel)?.[1]; const v = n ? m[n] : undefined; return (v === undefined ? [] : Array.isArray(v) ? v : [v]).map((content) => ({ content })); } });
   const bm = bookmarkletUrl();
   const run = new Function("document", "location", "alert", `return ${bm.replace(/^javascript:/, "")}`);
-  const via = (m: Record<string, string>, href: string) => {
+  const via = (m: Record<string, string | string[]>, href: string) => {
     const loc = { href };
     let alerted = "";
     run(meta(m), loc, (t: string) => { alerted = t; });
     return { alerted, href: loc.href };
   };
   check(findPaperId(meta({ citation_doi: "10.1000/abc" }), { href: "https://x.org/" }) === "10.1000/abc", "findPaperId: citation_doi first");
-  check(findPaperId(meta({ "dc.identifier": "doi:10.2000/xyz", citation_pmid: "5" }), { href: "https://x.org/" }) === "10.2000/xyz", "findPaperId: dc.identifier DOI beats pmid meta");
+  check(findPaperId(meta({ "dc.identifier": "doi:10.2000/xyz", citation_pmid: "5" }), { href: "https://x.org/" }) === "pmid:5", "findPaperId: citation_pmid beats a dc.identifier DOI");
   check(findPaperId(meta({ "dc.identifier": "ISSN 1234" }), { href: "https://x.org/" }) === null, "findPaperId: non-DOI dc.identifier ignored");
   check(findPaperId(meta({ citation_pmid: "123" }), { href: "https://x.org/" }) === "pmid:123", "findPaperId: citation_pmid");
   check(findPaperId(meta({}), { href: "https://pubmed.ncbi.nlm.nih.gov/38021704/?foo" }) === "pmid:38021704", "findPaperId: PubMed URL");
@@ -4433,6 +4433,54 @@ check(
   const first = digestNote(null, "2026-11-26", [rr]);
   const second = digestNote(first, "2026-11-26", [{ ...rr, records: [{ title: "Dup paper", pmid: "5" }, { title: "New paper", pmid: "6" }] }]);
   check((second.match(/Dup paper/g) ?? []).length === 1 && second.includes("New paper"), "digestNote: same-day second check does not repeat records already in the file");
+}
+
+// ── 0.11.8 capture ──
+{
+  const meta2 = (m: Record<string, string | string[]>) => ({ querySelectorAll: (sel: string) => { const n = /name="([^"]+)"/.exec(sel)?.[1]; const v = n ? m[n] : undefined; return (v === undefined ? [] : Array.isArray(v) ? v : [v]).map((content) => ({ content })); } });
+  const at = (href: string, m: Record<string, string | string[]> = {}) => findPaperId(meta2(m), { href });
+  check(at("https://pubmed.ncbi.nlm.nih.gov/123/", { citation_doi: "10.1000/x", citation_pmid: "123" }) === "pmid:123", "capture: PubMed page captures the PMID, not the DOI meta");
+  check(at("https://x.org/", { citation_arxiv_id: "2005.11401" }) === "arxiv:2005.11401", "capture: citation_arxiv_id");
+  check(at("https://x.org/", { "dc.identifier": ["issn:1234-5678", "doi:10.1000/abc"] }) === "10.1000/abc", "capture: every dc.identifier meta is scanned for the DOI");
+  check(at("https://link.springer.com/content/pdf/10.1007/s00586-024-08123-4.pdf") === "10.1007/s00586-024-08123-4", "capture: .pdf stripped from a URL DOI");
+  check(at("https://onlinelibrary.wiley.com/doi/10.1002/jor.25712/full") === "10.1002/jor.25712" && at("https://x.org/doi/10.1002/jor.25712/epdf") === "10.1002/jor.25712", "capture: publisher route suffix stripped");
+  check(at("https://doi.org/10.1016/S0140-6736%2824%2900123-4?utm=1#top") === "10.1016/S0140-6736(24)00123-4", "capture: percent-encoded DOI decoded, query and fragment dropped");
+  check(at("https://x.org/10.1002%2Fjor.25712") === "10.1002/jor.25712", "capture: encoded slash decoded");
+  check(at("https://x.org/10.1000/ab%E0%A4%A") === "10.1000/ab%E0%A4%A", "capture: malformed percent-encoding does not throw");
+  check(at("https://arxiv.org/html/2005.11401v2") === "arxiv:2005.11401", "capture: arxiv.org/html URL");
+  check(at("https://proxy.edu/login?saml_referrer=" + "x".repeat(400) + "&doi=10.1000/zzz") === null, "capture: a long query string is not scanned for a DOI");
+  check(captureId("https://arxiv.org/html/2005.11401v2") === "arxiv:2005.11401", "captureId: arxiv html URL");
+  check(captureId("https://link.springer.com/content/pdf/10.1007/s00586-024-08123-4.pdf?saml=" + "x".repeat(400)) === "10.1007/s00586-024-08123-4", "captureId: the 300-char cap applies after cleaning");
+  check(captureId("https://doi.org/10.1016/S0140-6736%2824%2900123-4") === "10.1016/S0140-6736(24)00123-4", "captureId: percent-encoded URL decoded");
+  check(cleanDoi("10.1007/s00586-024-08123-4.pdf") === "10.1007/s00586-024-08123-4" && detectId("https://x.org/10.1000/abc.PDF").value === "10.1000/abc", "cleanDoi / detectId: trailing .pdf stripped");
+  check(detectId("https://arxiv.org/html/2005.11401v2").kind === "arxiv", "detectId: arxiv.org/html");
+
+  const sum = importSummary(3, 1, [{ pos: 2, title: "Bad one", reason: "disk full" }]);
+  check(sum.includes("Imported 3 references, skipped 1 duplicate(s).") && sum.includes("1 failed:") && sum.includes("#2 Bad one: disk full"), "importSummary: failures listed with position, title and reason");
+  const many = importSummary(0, 0, Array.from({ length: 8 }, (_, i) => ({ pos: i + 1, title: "", reason: "r" })));
+  check(many.includes("(untitled)") && many.includes("and 3 more") && !many.includes("#6 "), "importSummary: only the first five are listed");
+  check(importSummary(1, 0, []) === "Imported 1 reference.", "importSummary: no failures, unchanged line");
+
+  // fetchPubMed: no <AbstractText> on a parsed article must not pull in the plain-text citation
+  const realFetch = globalThis.fetch;
+  const urls: string[] = [];
+  const reply = (body: string, status = 200) => new Response(body, { status });
+  const esum = JSON.stringify({ result: { "77": { uid: "77", title: "A letter", authors: [], pubdate: "2020", source: "J" } } });
+  globalThis.fetch = (async (u: string | URL | Request) => {
+    const url = String(u);
+    urls.push(url);
+    if (url.includes("esummary")) return reply(esum);
+    if (url.includes("retmode=xml")) return reply(xmlBody);
+    return reply("Affiliations. PMID: 77 DOI: 10.1/x");
+  }) as typeof fetch;
+  let xmlBody = "<PubmedArticleSet><PubmedArticle><MedlineCitation><Article><ArticleTitle>A letter</ArticleTitle></Article></MedlineCitation></PubmedArticle></PubmedArticleSet>";
+  const noAbs = await fetchMetadata({ kind: "pmid", value: "77" });
+  check(noAbs.abstract === undefined && !urls.some((u) => u.includes("retmode=text")), "fetchPubMed: an article parsed with no abstract gets none, and no text fallback is requested");
+  xmlBody = "<html>error</html>";
+  urls.length = 0;
+  const fb = await fetchMetadata({ kind: "pmid", value: "77" });
+  check(fb.abstract === "Affiliations. PMID: 77 DOI: 10.1/x" && urls.some((u) => u.includes("retmode=text")), "fetchPubMed: the text fallback still runs when the XML was not an article");
+  globalThis.fetch = realFetch;
 }
 
 console.log(`unit: all ${passed} assertions passed`);

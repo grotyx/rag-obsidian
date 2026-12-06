@@ -3,7 +3,7 @@ import { requestWithRetry } from "../util/retry";
 import { CSLItem } from "../types";
 import { ncbiGate } from "./ncbi";
 import { decodeEntities } from "../cite/bibliography";
-import { resolveWork } from "../graph/openalex";
+import { resolveWork, type OAWork } from "../graph/openalex";
 import { str, rec, arr, text, optStr } from "../util/json";
 
 export type SourceId =
@@ -16,7 +16,7 @@ export type SourceId =
 /** Strip trailing sentence punctuation from a matched DOI (reference-list pastes like
  * "10.1038/xxx."), but keep a trailing ')' that balances an unmatched '(' (legacy SICI DOIs). */
 export function cleanDoi(doi: string): string {
-  let d = doi.replace(/[.,;:)\]]+$/, "");
+  let d = doi.replace(/[.,;:)\]]+$/, "").replace(/\.pdf$/i, "");
   const open = (d.match(/\(/g) || []).length;
   const close = (d.match(/\)/g) || []).length;
   if (open > close && doi[d.length] === ")") d += ")";
@@ -28,7 +28,7 @@ export function detectId(raw: string): SourceId {
   const s = raw.trim();
 
   // arXiv (explicit prefix or arxiv.org URL)
-  if (/^arxiv:/i.test(s) || /arxiv\.org\/(abs|pdf)\//i.test(s)) {
+  if (/^arxiv:/i.test(s) || /arxiv\.org\/(abs|pdf|html)\//i.test(s)) {
     const m = s.match(/(\d{4}\.\d{4,5})(v\d+)?/);
     if (m) return { kind: "arxiv", value: m[1] };
   }
@@ -67,13 +67,21 @@ export async function fetchMetadata(id: SourceId, pubmedApiKey = "", mailto = ""
       // OpenAlex is a resolver, not a metadata source: get the DOI/PMID and fetch from there.
       const w = await resolveWork({ type: "article-journal", openalex_id: id.value }, mailto);
       if (!w) throw new Error(`OpenAlex work not found: ${id.value}`);
-      const sub = detectId(w.doi || w.pmid || "");
-      if (sub.kind === "unknown") return { type: "article-journal", title: w.title, openalex_id: w.openalexId };
-      return fetchMetadata(sub, pubmedApiKey, mailto);
+      return itemFromWork(w, pubmedApiKey, mailto);
     }
     default:
       throw new Error(`Unrecognized identifier: ${id.value}`);
   }
+}
+
+/** An OpenAlex work → a CSLItem: fetched from its DOI / PMID when it has one, else just the title.
+ *  Either way the item keeps `openalex_id` and `cited_by_count`, so the citation graph needs no second lookup. */
+export async function itemFromWork(w: OAWork, pubmedApiKey = "", mailto = ""): Promise<CSLItem> {
+  const sub = detectId(w.doi || w.pmid || "");
+  const base: CSLItem = sub.kind === "unknown"
+    ? { type: "article-journal", title: w.title }
+    : await fetchMetadata(sub, pubmedApiKey, mailto);
+  return { ...base, openalex_id: w.openalexId, cited_by_count: w.citedByCount };
 }
 
 /** Decode entities, then strip real markup (`<i>`, `</sup>`, `<jats:p>`, `<scp>`, `<mi>`,
@@ -226,8 +234,11 @@ async function fetchPubMed(pmid: string, apiKey: string): Promise<CSLItem> {
       throw: false,
     });
     let abstract = ab.status < 400 && ab.text ? extractAbstractXml(ab.text) : "";
-    if (!abstract) {
-      // fall back to the plain-text fetch (formatted citation; better than nothing)
+    // An article that parsed with no <AbstractText> (editorial, letter, erratum) has no abstract: the
+    // text fallback would store its citation header and affiliations as one.
+    const parsedArticle = ab.status < 400 && /<Pubmed(?:Book)?Article[\s>]/.test(ab.text || "");
+    if (!abstract && !parsedArticle) {
+      // the XML request failed or was not an article: fall back to the plain-text fetch
       await ncbiGate(!!apiKey);
       const txt = await requestUrl({
         url: `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id=${pmid}&rettype=abstract&retmode=text${key}`,

@@ -3,32 +3,42 @@
  *  `toString()`, so it must stay self-contained: no outer references, no inner functions, no comments. */
 
 interface MetaLike { content?: string }
-interface DocLike { querySelector(sel: string): MetaLike | null }
+interface DocLike { querySelectorAll(sel: string): ArrayLike<MetaLike> }
 interface LocLike { href: string }
 
 export function findPaperId(doc: DocLike, loc: LocLike): string | null {
-  const doiRe = /10\.\d{4,9}\/[^\s"'<>]+/;
-  const names = ["citation_doi", "dc.identifier", "prism.doi", "citation_pmid"];
-  let found: string | null = null;
-  for (let i = 0; i < names.length && !found; i++) {
-    const el = doc.querySelector('meta[name="' + names[i] + '" i]');
-    const v = ((el && el.content) || "").trim();
-    if (!v) continue;
-    if (names[i] === "citation_pmid") {
-      if (/^\d{1,9}$/.test(v)) found = "pmid:" + v;
-    } else {
-      const m = v.match(doiRe);
-      if (m) found = m[0];
+  const doiRe = /10\.\d{4,9}\/[^\s"'<>?#]+/;
+  const names = ["citation_pmid", "citation_arxiv_id", "citation_doi", "prism.doi", "dc.identifier"];
+  for (let i = 0; i < names.length; i++) {
+    const els = doc.querySelectorAll('meta[name="' + names[i] + '" i]');
+    for (let j = 0; j < els.length; j++) {
+      const v = (els[j].content || "").trim();
+      if (!v) continue;
+      if (names[i] === "citation_pmid") {
+        if (/^\d{1,9}$/.test(v)) return "pmid:" + v;
+      } else if (names[i] === "citation_arxiv_id") {
+        const a = v.match(/\d{4}\.\d{4,5}/);
+        if (a) return "arxiv:" + a[0];
+      } else {
+        const m = v.match(doiRe);
+        if (m) return m[0];
+      }
     }
   }
-  if (found) return found;
-  const href = loc.href;
+  const bare = loc.href.replace(/[?#].*$/, "");
+  let href = bare;
+  try {
+    href = decodeURIComponent(bare);
+  } catch {
+    href = bare;
+  }
   const pm = href.match(/pubmed\.ncbi\.nlm\.nih\.gov\/(\d{1,9})/i);
   if (pm) return "pmid:" + pm[1];
-  const ax = href.match(/arxiv\.org\/(?:abs|pdf)\/(\d{4}\.\d{4,5})/i);
+  const ax = href.match(/arxiv\.org\/(?:abs|pdf|html)\/(\d{4}\.\d{4,5})/i);
   if (ax) return "arxiv:" + ax[1];
   const doi = href.match(doiRe);
-  return doi ? doi[0] : null;
+  if (!doi) return null;
+  return doi[0].replace(/(\/(?:full|abstract|epdf|pdf|fulltext|html))+$/i, "").replace(/(\.full)?\.pdf$/i, "");
 }
 
 /** The `javascript:` URL to drag into the bookmarks bar. No `%` and no newlines in the body. */

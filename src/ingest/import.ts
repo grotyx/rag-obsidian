@@ -326,3 +326,14 @@ function risToItem(r: Record<string, string[]>): CSLItem {
   if (kw.length) it.keyword = kw;
   return it;
 }
+
+/** The result line of a library import: counts, then the first few failed records (position, title,
+ *  reason) so the user can find and retry them. */
+export function importSummary(added: number, skipped: number, failures: { pos: number; title: string; reason: string }[]): string {
+  let msg = `Imported ${added} reference${added === 1 ? "" : "s"}${skipped ? `, skipped ${skipped} duplicate(s)` : ""}.`;
+  if (!failures.length) return msg;
+  msg += ` ${failures.length} failed:`;
+  for (const f of failures.slice(0, 5)) msg += `\n#${f.pos} ${f.title || "(untitled)"}: ${f.reason}`;
+  if (failures.length > 5) msg += `\n…and ${failures.length - 5} more (see the developer console).`;
+  return msg;
+}
