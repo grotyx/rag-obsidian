@@ -1,4 +1,4 @@
-import { STASH_MARKER } from "../ingest/pdfStash";
+import { stashRange } from "../ingest/pdfStash";
 
 /** Parser for the `## Evidence (extracted)` note section (written by rag_research). Pure. */
 export interface Finding {
@@ -98,10 +98,16 @@ export function findingText(f: Finding): string {
 
 export const FINDING_KEYS = ["kind", "outcome", "intervention", "comparator", "predictor", "subgroup", "timepoint", "n", "studies", "effect", "ci", "p", "direction", "heterogeneity", "page", "verified"] as const;
 
-/** Identity of a finding for de-duplication: all fields + quote, whitespace- and case-insensitive. */
-export function findingKey(f: Finding): string {
+/** Exact identity of a finding: all fields + quote, whitespace-insensitive but case-preserving
+ *  ("5 mM" is not "5 mm"). What a human's `verified` / `page` stamp attaches to. */
+export function findingIdentity(f: Finding): string {
   // page / verified describe the check, not the finding: a verified copy is still the same finding.
-  return [...FINDING_KEYS.filter((k) => k !== "page" && k !== "verified").map((k) => f[k] ?? ""), f.quote].join("\u0001").replace(/\s+/g, " ").toLowerCase();
+  return [...FINDING_KEYS.filter((k) => k !== "page" && k !== "verified").map((k) => f[k] ?? ""), f.quote].join("\u0001").replace(/\s+/g, " ");
+}
+
+/** Identity of a finding for de-duplication: `findingIdentity`, case-insensitive. */
+export function findingKey(f: Finding): string {
+  return findingIdentity(f).toLowerCase();
 }
 
 /** One finding as callout lines: `> - [k:: v] ...` then the quote (`bare`: inside a ```text fence). */
@@ -111,10 +117,11 @@ export function findingLines(f: Finding, bare = false): string {
 }
 
 /** Set (or add) `[k:: v]` fields on `target`'s field line, leaving every other byte of the note
- *  alone. `target` is found by `findingKey`; null when the note no longer holds it. Values must not contain `]`. */
+ *  alone. `target` is found by `findingIdentity` (case-preserving); null when the note no longer holds it.
+ *  Values must not contain `]`. */
 export function setFindingFields(note: string, target: Finding, fields: Record<string, string>): string | null {
-  const key = findingKey(target);
-  const hit = scanFindings(note).find((s) => findingKey(s.finding) === key);
+  const key = findingIdentity(target);
+  const hit = scanFindings(note).find((s) => findingIdentity(s.finding) === key);
   if (!hit) return null;
   const lines = note.split("\n");
   let l = lines[hit.line];
@@ -131,6 +138,13 @@ export function setFindingFields(note: string, target: Finding, fields: Record<s
  *  (or repeated in `incoming`) are skipped. `added` is how many were written. */
 export function addFindings(prefix: string, incoming: Finding[]): { text: string; added: number } {
   const have = parseFindings(prefix);
+  // A repeated finding is not added again, but a stamp the incoming copy carries (and the note's
+  // own copy lacks) is kept: a merge must not drop the loser's human check. Exact match only.
+  for (const f of incoming) {
+    if (!f.verified) continue;
+    const mine = have.find((h) => !h.verified && findingIdentity(h) === findingIdentity(f));
+    if (mine) prefix = setFindingFields(prefix, mine, { verified: f.verified, ...(f.page ? { page: f.page } : {}) }) ?? prefix;
+  }
   const seen = new Set(have.map(findingKey));
   const added: Finding[] = [];
   for (const f of incoming) {
@@ -162,15 +176,15 @@ export function addFindings(prefix: string, incoming: Finding[]): { text: string
 /** `addFindings` on a whole note — or, with `replace`, after dropping the existing section. The
  *  Evidence section lives above the `## Full text (extracted)` stash, which is left untouched. */
 export function saveFindings(note: string, incoming: Finding[], replace: boolean): { text: string; added: number; total: number } {
-  const cut = note.indexOf(STASH_MARKER);
+  const cut = stashRange(note)?.[0] ?? -1;
   let prefix = cut < 0 ? note : note.slice(0, cut);
   const suffix = cut < 0 ? "" : note.slice(cut);
   const old = replace ? evidenceSection(prefix) : null;
   if (old) {
     // A finding the replacement repeats keeps its human check (page + verified stamp).
-    const checked = new Map(parseFindings(old).filter((f) => f.verified).map((f) => [findingKey(f), f]));
+    const checked = new Map(parseFindings(old).filter((f) => f.verified).map((f) => [findingIdentity(f), f]));
     incoming = incoming.map((f) => {
-      const was = checked.get(findingKey(f));
+      const was = checked.get(findingIdentity(f));
       return was ? { ...f, page: was.page ?? f.page, verified: was.verified } : f;
     });
     const at = prefix.indexOf(old);

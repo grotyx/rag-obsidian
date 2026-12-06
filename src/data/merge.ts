@@ -1,7 +1,7 @@
 /** Pure logic for "Merge duplicate references": pick which note in a duplicate group survives,
  *  merge its frontmatter and body with the others, and never touch the vault or Obsidian API
  *  (kept obsidian-free so it's covered by test/unit.ts, like the rest of src/data). */
-import { hasStashedText, stashedText, stashRange, STASH_MARKER } from "../ingest/pdfStash";
+import { beforeStash, hasStashedText, stashedText, stashRange, STASH_MARKER } from "../ingest/pdfStash";
 import { extractSummaryBlock, replaceSummaryBlock } from "../cite/bibliography";
 import { parseYaml, stringifyYaml } from "obsidian";
 import { addFindings, parseFindings } from "./findings";
@@ -136,7 +136,7 @@ export interface OtherBody {
  *  stash always goes last. */
 export function mergeBodies(keeperBody: string, others: OtherBody[], summaryDonor: string | null = null): string {
   const hasKeeperStash = hasStashedText(keeperBody);
-  const markerIdx = keeperBody.indexOf(STASH_MARKER);
+  const markerIdx = stashRange(keeperBody)?.[0] ?? -1;
   let prefix = hasKeeperStash ? keeperBody.slice(0, markerIdx).replace(/\s*$/, "") : keeperBody;
   const suffix = hasKeeperStash ? keeperBody.slice(markerIdx) : "";
 
@@ -182,7 +182,7 @@ export function mergeBodies(keeperBody: string, others: OtherBody[], summaryDono
  *  normalisation — is not added twice. Unknown fields on a loser's finding are not carried (the
  *  parser drops them). */
 function mergeEvidence(prefix: string, otherBodies: string[]): string {
-  return addFindings(prefix, otherBodies.flatMap((body) => parseFindings(body.split(STASH_MARKER)[0]))).text;
+  return addFindings(prefix, otherBodies.flatMap((body) => parseFindings(beforeStash(body)))).text;
 }
 
 /** Frontmatter and body of a whole note. `null` when the YAML block does not parse — the

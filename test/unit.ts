@@ -65,7 +65,7 @@ import { IndexManager } from "../src/index/manager";
 import { pandocCandidates, pandocPrepare } from "../src/write/pandoc";
 import { stripFrontmatter, chunkReference, yearFromIssued, chunkHash } from "../src/index/chunker";
 import { parseFindings, findingText, isRestated, Finding, normalizeQuote, quoteInSource, saveFindings, parseFindingInput, setFindingFields } from "../src/data/findings";
-import { checkQuote, locateQuote, normalizePages, normalizeText, pageLink } from "../src/data/verify";
+import { checkQuote, locateQuote, normalizePages, normalizeText, pageLink, prepareSource } from "../src/data/verify";
 import { evidenceCsv, collectEvidenceRows } from "../src/commands/evidenceExport";
 import { referenceProblems, refcheckReport, problemSeverity, PROBLEM_UNCHECKED, PROBLEM_THIN, PROBLEM_PREPRINT } from "../src/write/refcheck";
 import { parseStyleIndex } from "../src/cite/styleIndex";
@@ -93,6 +93,7 @@ import {
   rewriteLinkText,
   moveLinks,
   splitNote,
+  joinNote,
   MergeNote,
   MergeSourceNote,
   linkTargetsInText,
@@ -3469,7 +3470,8 @@ check(
       const fm: Record<string, unknown> = {
         citekey: "a2024", title: "T", abstract: "An abstract.", tags: Array.from({ length: MIN_TAGS }, (_, i) => `t${i}`), ...init.fm,
       };
-      const s = { content: "---\ncitekey: a2024\n---\n\n# T\n" + (init.body ?? ""), fm };
+      // The frontmatter lives in the content (as on disk); `s.fm` is the test's handle on it.
+      const s = { content: joinNote(fm, "\n# T\n" + (init.body ?? "")), fm };
       const origFetch = globalThis.fetch;
       let release!: (r: Response) => void;
       let called = false;
@@ -3494,9 +3496,11 @@ check(
       const done = backfillSummaries(plugin as never);
       for (let i = 0; i < 50 && !called; i++) await new Promise((r) => setTimeout(r, 5));
       meddle(s);
+      s.content = joinNote(s.fm, splitNote(s.content)!.body);
       release?.(new Response(JSON.stringify({ choices: [{ message: { content: "=== BACKGROUND ===\nmodel text\n=== RESULTS ===\nmodel results\n=== KR ===\nkr" } }] }), { status: 200 }));
       await done;
       globalThis.fetch = origFetch;
+      s.fm = splitNote(s.content)!.fm;
       return s;
     };
     const userBlock = "\n## Summary\n\n**Results**\nsurgeon reviewed\n";
@@ -4854,9 +4858,10 @@ check(
     check(locateQuote("with randomized text", hp) === 2, "locateQuote: soft hyphens in the page text");
     check(normalizeText("A  b-c") === "abc", "normalizeText: no whitespace or hyphens left");
     // Carbon 1.11 part 2: a PDF whose page is not found still counts when the stash has the quote.
-    const inStash = checkQuote("Paper text two.", hp, normalizeText("Paper text one. Paper text two."));
+    const hps = prepareSource(["Intro. The ran-\ndomized trial of long-\nterm outcomes.", "Page two with ran­dom­ized text."]);
+    const inStash = checkQuote("Paper text two.", hps, prepareSource(["Paper text one. Paper text two."]));
     check(inStash.found && inStash.page === null, "checkQuote: not on any PDF page but in the stashed text -> found, page not located");
-    check(!checkQuote("Never printed.", hp, normalizeText("Paper text")).found && checkQuote("randomized trial", hp, "").page === 1, "checkQuote: absent everywhere is not found; a page hit wins");
+    check(!checkQuote("Never printed.", hps, prepareSource(["Paper text"])).found && checkQuote("with randomized text", hps, prepareSource([""])).page === 2, "checkQuote: absent everywhere is not found; a page hit wins");
 
     // Astra #9 / Carbon 1.6: `verified` is not client-writable; a replace keeps a repeated finding's stamp.
     let threw = "";
@@ -4910,7 +4915,7 @@ check(
     const tags = Array.from({ length: MIN_TAGS }, (_, i) => `t${i}`);
     const pdfNote = `---\ncitekey: p2024\n---\n\n# T\n\n## Notes\n\n${STASH_MARKER}\n\nStash sentinel sentence about outcomes.\n\n## Reviewer notes\n\nPrivate hunch sentinel.\n`;
     const bf = await runLlm({ content: pdfNote, fm: { citekey: "p2024", title: "T", tags } });
-    check(bf.fm.summary_source === "pdf-fulltext" && bf.content.includes("model text"), `backfill: a PDF-imported note without abstract or PMID is summarized from its stash (${JSON.stringify(bf.fm)})`);
+    check(bf.header.summary_source === "pdf-fulltext" && bf.content.includes("model text"), `backfill: a PDF-imported note without abstract or PMID is summarized from its stash (${JSON.stringify(bf.header)})`);
     check(bf.sent.includes("Stash sentinel sentence") && !bf.sent.includes("Private hunch sentinel"), "backfill: the model sees the stash, not the user's section below it");
 
     // Astra #16: re-summarize writes body and labels together, and never over a summary edited meanwhile.
@@ -5134,6 +5139,112 @@ check(
     }
   }
 
+
+
+  // ── 0.11.8 r2 evidence ──
+  {
+    // OPUS #2 / NEON #5 / SOL #7: found needs the strict, case- and sign-preserving match; the loose one is a hint only.
+    const vp = prepareSource(["Intro. The mean change was \u22120.5 points (95% CI \u22121.2 to 0.3).", "Patients stayed 2-3 days. We used 5 mM NaCl.", "Other page."]);
+    const none = prepareSource([""]);
+    const exact = checkQuote("Patients stayed 2-3 days.", vp, none);
+    check(exact.found && exact.page === 2 && exact.hint === null, "checkQuote: an exact quote is found with its page");
+    check(checkQuote("The mean change was \u22120.5 points", vp, none).page === 1 && checkQuote("mean change was -0.5 points", vp, none).found, "checkQuote: a minus sign and a hyphen-minus are the same sign");
+    const sign = checkQuote("The mean change was 0.5 points", vp, none);
+    check(!sign.found && sign.page === null && sign.hint?.page === 1, "checkQuote: a dropped minus sign is not found (loose page hint only)");
+    check(sign.hint !== null && sign.hint.excerpt.includes("was -0.5 points") && sign.hint.excerpt.length < 400, "checkQuote: the hint shows the source's own wording");
+    const range = checkQuote("Patients stayed 23 days.", vp, none);
+    check(!range.found && range.hint?.page === 2, "checkQuote: 2-3 is not 23");
+    const unit = checkQuote("We used 5 mm NaCl.", vp, none);
+    check(!unit.found && unit.hint?.page === 2, "checkQuote: 5 mM is not 5 mm");
+    check(!checkQuote("5 mm", null, prepareSource(["a 5 mM stock"])).found && checkQuote("5 mm", null, prepareSource(["a 5 mM stock"])).hint?.page === null, "checkQuote: the stash / abstract is held to the same strict check");
+    check(!checkQuote("a 23 d stock", null, prepareSource(["a 2-3 d stock"])).found, "checkQuote: 2-3 vs 23 in the stash text");
+    check(checkQuote("a 5 mM stock", null, prepareSource(["a  5 mM\nstock"])).found, "checkQuote: whitespace is still folded");
+    const nowhere = checkQuote("Never printed anywhere.", vp, prepareSource(["Some text."]));
+    check(!nowhere.found && nowhere.hint === null, "checkQuote: no hint when even the loose form is absent");
+    check(normalizeText("\u22120.5") === "0.5", "normalizeText: stays the permissive page-finder");
+
+    // SOL #5 / NEON #7: the stash heading is a line of its own; it ends at the next # or ## heading.
+    const inline = `# T\n\n## Notes\n\nSee \`${STASH_MARKER}\` for the text.\nMy private line.\n\n## Other\n\nmore\n`;
+    check(!hasStashedText(inline) && stashRange(inline) === null && stashedText(inline) === "", "stash: an inline mention of the heading is not a stash");
+    check(appendStash(inline, "pdf words").includes(`\n${STASH_MARKER}\n\npdf words`), "appendStash: a note that only mentions the heading still gets a stash");
+    const mergedInline = mergeBodies(inline, [{ citekey: "d", body: inline }]);
+    check(mergedInline.includes("My private line.") && (mergedInline.match(/My private line\./g) ?? []).length >= 1 && !hasStashedText(mergedInline), "mergeBodies: an inline mention neither starts a stash nor eats the note");
+    const h1 = `# T\n\n${STASH_MARKER}\n\nArticle text.\n\n# Reviewer notes\n\nMy hunch.\n`;
+    check(stashedText(h1) === "Article text.", "stashedText: stops at a level-1 heading");
+    const tab = `# T\n\n${STASH_MARKER}\n\nArticle text.\n\n##\tReviewer notes\n\nMy hunch.\n`;
+    check(stashedText(tab) === "Article text.", "stashedText: stops at a ## heading with a tab after the hashes");
+    check(stashedText(`${STASH_MARKER}\n\n#hashtag line\n\nbody`) === "#hashtag line\n\nbody", "stashedText: a #tag at line start is not a heading");
+    check(stashedText(`x\n##   Full text (extracted)  \n\nbody`) === "body", "stashedText: trailing spaces after the heading are fine");
+    const rg1 = stashRange(h1)!;
+    check(h1.slice(rg1[1]).startsWith("# Reviewer notes") && h1.slice(rg1[0]).startsWith(STASH_MARKER), "stashRange: ends before the next level-1 heading");
+    // The same range is what merge and saveFindings cut at.
+    const km = mergeBodies(`# T\n\n## Notes\n\nn\n\n${STASH_MARKER}\n\nkeeper text\n`, [{ citekey: "d", body: h1 }]);
+    check(km.includes("My hunch.") && km.indexOf("My hunch.") < km.indexOf(STASH_MARKER) && stashedText(km) === "keeper text", "mergeBodies: a loser's level-1 section below its stash is carried, outside the stash");
+    const sf = saveFindings(`# T\n\n## Notes\n\nSee \`${STASH_MARKER}\`.\n`, [{ kind: "prognostic", outcome: "o", quote: "q" }], false);
+    check(sf.text.includes("See `## Full text (extracted)`.") && sf.text.indexOf("Evidence (extracted)") > sf.text.indexOf("See `"), "saveFindings: an inline mention does not cut the note");
+    const sf2 = saveFindings(h1, [{ kind: "prognostic", outcome: "o", quote: "q" }], false).text;
+    check(sf2.indexOf("## Evidence (extracted)") < sf2.indexOf(STASH_MARKER) && sf2.includes("# Reviewer notes") && sf2.indexOf(STASH_MARKER) < sf2.indexOf("# Reviewer notes"), "saveFindings: the section goes above the stash, the rest stays below");
+
+    // SOL #8 / NEON #5: a stamp carries only to the exact same finding.
+    const f5: Finding = { kind: "comparative", outcome: "o", effect: "5 mM", quote: "Effect was 5 mM." };
+    let st = saveFindings("# T\n\n## Notes\n\nn\n", [f5], false).text;
+    st = setFindingFields(st, f5, { verified: "2026-12-01", page: "4" })!;
+    const caseOnly = parseFindings(saveFindings(st, [{ ...f5, effect: "5 mm" }], true).text)[0];
+    check(caseOnly.effect === "5 mm" && !caseOnly.verified && !caseOnly.page, "saveFindings replace: a case-only change does not inherit the stamp");
+    const spaced = parseFindings(saveFindings(st, [{ ...f5, quote: "Effect  was 5 mM." }], true).text)[0];
+    check(spaced.verified === "2026-12-01" && spaced.page === "4", "saveFindings replace: whitespace-only differences keep the stamp");
+    check(setFindingFields(st, { ...f5, effect: "5 mm" }, { verified: "x" }) === null && setFindingFields(st, { ...f5, quote: "effect was 5 mm." }, { verified: "x" }) === null, "setFindingFields: a case-only difference is not the same finding (the dialog's write-time check)");
+    // addFindings / merge: the donor's stamp survives when the keeper's identical finding has none.
+    const keeperNote = saveFindings("# K\n\n## Notes\n\nn\n", [f5], false).text;
+    const merged = mergeBodies(keeperNote, [{ citekey: "d", body: st }]);
+    const mf = parseFindings(merged);
+    check(mf.length === 1 && mf[0].verified === "2026-12-01" && mf[0].page === "4", `mergeBodies: the loser's verified / page land on the keeper's identical finding (${JSON.stringify(mf)})`);
+    const keepOwn = setFindingFields(keeperNote, f5, { verified: "2026-11-01" })!;
+    check(parseFindings(mergeBodies(keepOwn, [{ citekey: "d", body: st }]))[0].verified === "2026-11-01", "mergeBodies: the keeper's own stamp wins");
+    const caseMerge = parseFindings(mergeBodies(saveFindings("# K\n", [{ ...f5, effect: "5 mm", quote: "Effect was 5 mm." }], false).text, [{ citekey: "d", body: st }]));
+    check(caseMerge.length === 1 && !caseMerge[0].verified, "mergeBodies: a case-only twin is a duplicate but does not receive the stamp");
+
+    // OPUS #7 / NEON #9 / SOL #14: a stash-only note gets MeSH tags from its stash, and the labels land in one write.
+    const runBf = async (opts: { content: string; fm: Record<string, unknown> }) => {
+      const file = new TFile("References/p.md");
+      const st2 = { content: opts.content, fm: { ...opts.fm } };
+      const origFetch = globalThis.fetch;
+      const sent: string[] = [];
+      globalThis.fetch = (async (_u: unknown, init?: { body?: string }) => {
+        const body = String(init?.body ?? "");
+        if (body.includes("messages")) {
+          sent.push(body);
+          return new Response(JSON.stringify({ choices: [{ message: { content: body.includes("MeSH headings") ? "Spine\nZygapophyseal Joint" : "=== BACKGROUND ===\nmodel text\n=== RESULTS ===\nmodel results\n=== KR ===\nkr" } }] }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ esearchresult: { idlist: [] }, result: { uids: [] } }), { status: 200 });
+      }) as never;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const mkSpan = (): any => ({ createSpan: () => mkSpan(), setAttr() {}, setText() {}, remove() {} });
+      const writes = { process: 0, frontmatter: 0 };
+      const plugin = {
+        settings: { ...DEFAULT_SETTINGS, llmProvider: "openai", openaiApiKey: "k" },
+        addStatusBarItem: () => mkSpan(),
+        library: { entries: () => [{ citekey: "p2024", item: { ...opts.fm }, file, year: "", authors: "", title: "T" }] },
+        app: {
+          metadataCache: { getFileCache: () => ({ headings: [...st2.content.matchAll(/^(#+)[ \t]+(.*)$/gm)].map((m) => ({ level: m[1].length, heading: m[2] })) }) },
+          vault: { cachedRead: async () => st2.content, process: async (_f: TFile, fn: (c: string) => string) => { writes.process++; st2.content = fn(st2.content); } },
+          fileManager: { processFrontMatter: async () => { writes.frontmatter++; } },
+        },
+      };
+      await backfillSummaries(plugin as never);
+      globalThis.fetch = origFetch;
+      const parsed = splitNote(st2.content)!;
+      return { content: st2.content, header: parsed.fm, sent, writes };
+    };
+    const fmBase = { citekey: "p2024", title: "T", tags: ["spine", "fusion"], summary_source: "pdf-fulltext", summary_model: "m" };
+    const stashOnly = `---\ncitekey: p2024\n---\n\n# T\n\n## Summary\n\n**Results**\nold\n\n## Notes\n\n${STASH_MARKER}\n\nStash MeSH sentinel text.\n\n## Reviewer notes\n\nPrivate hunch sentinel.\n`;
+    const bt = await runBf({ content: stashOnly, fm: fmBase });
+    check(bt.sent.length === 1 && bt.sent[0].includes("Stash MeSH sentinel text.") && !bt.sent[0].includes("Private hunch sentinel"), `backfill: the MeSH step reads the stash when there is no abstract (${bt.sent.length} calls)`);
+    check(bt.header.mesh_backfilled === true && bt.writes.process === 1 && bt.writes.frontmatter === 0, `backfill: the note is marked asked and the write is one vault.process (${JSON.stringify([bt.header.mesh_backfilled, bt.writes])})`);
+    const unsum = `---\ncitekey: p2024\n---\n\n# T\n\n## Notes\n\n${STASH_MARKER}\n\nStash text for the summary.\n`;
+    const bs = await runBf({ content: unsum, fm: { citekey: "p2024", title: "T", tags: Array.from({ length: MIN_TAGS }, (_, i) => `t${i}`) } });
+    check(bs.writes.process === 1 && bs.writes.frontmatter === 0 && bs.header.summary_source === "pdf-fulltext" && bs.header.summary_model === DEFAULT_SETTINGS.llmModel && bs.content.includes("model text"), `backfill: summary, provenance and tags in one vault.process, no separate frontmatter write (${JSON.stringify([bs.writes, bs.header.summary_source])})`);
+  }
 
 console.log(`unit: all ${passed} assertions passed`);
 }

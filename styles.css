@@ -487,3 +487,8 @@
   color: var(--text-error);
   font-weight: 600;
 }
+.srag-verify-source {
+  margin: 4px 0;
+  color: var(--text-faint);
+  font-size: var(--font-smaller);
+}

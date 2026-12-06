@@ -2,7 +2,7 @@ import { Modal, Notice, TFile } from "obsidian";
 import type ScholarRagPlugin from "../../main";
 import { Finding, evidenceSection, parseFindings, setFindingFields } from "../data/findings";
 import { localDate } from "../data/reference";
-import { checkQuote, normalizePages, normalizeText } from "../data/verify";
+import { checkQuote, prepareSource, PreparedSource, QuoteCheck } from "../data/verify";
 import { findPdfFile } from "../commands/pdfs";
 import { extractPdfPages } from "../ingest/pdf";
 import { stashedText } from "../ingest/pdfStash";
@@ -37,11 +37,11 @@ export class VerifyFindingsModal extends Modal {
 
     // Pages of the linked PDF; else the stash / abstract (the Evidence section itself is not a source).
     const pdf = findPdfFile(this.plugin, this.fm.pdf, this.note.path, String(this.fm.citekey));
-    let pages: string[] | null = null;
+    let pages: PreparedSource | null = null;
     if (pdf) {
       try {
-        pages = normalizePages(await extractPdfPages(await this.plugin.app.vault.readBinary(pdf)));
-        if (!pages.some((p) => p.length)) pages = null;
+        const raw = await extractPdfPages(await this.plugin.app.vault.readBinary(pdf));
+        if (raw.some((p) => p.trim())) pages = prepareSource(raw);
       } catch (e) {
         console.error("[Refwright] verify: PDF read failed", pdf.path, e);
       }
@@ -49,11 +49,13 @@ export class VerifyFindingsModal extends Modal {
     // Without a stash the "text" is only the abstract: a quote taken from the full text (PMC) cannot be found there.
     const stash = stashedText(content);
     const text = stash || str(this.fm.abstract);
-    const abstractOnly = !stash;
-    const normText = normalizeText(text);
+    const abstractOnly = !stash && !!text;
+    const noSource = !pages && !text;
+    const textName = stash ? "extracted text" : "abstract";
+    const src = prepareSource([text]);
     status.setText(
       pages && pdf
-        ? `Checked against ${pdf.name} (${pages.length} pages)${text ? ", then the extracted text or abstract" : ""}.`
+        ? `Checked against ${pdf.name} (${pages.strict.length} pages)${text ? `, then the ${textName}` : ""}.`
         : stash
           ? "No readable PDF linked: checked against the extracted text."
           : text
@@ -63,30 +65,37 @@ export class VerifyFindingsModal extends Modal {
 
     let missing = 0;
     for (const f of findings) {
-      const { found, page } = checkQuote(f.quote, pages, normText);
-      if (!found) missing++;
-      this.row(f, page, found, pages !== null ? pdf : null, abstractOnly && !pages);
+      const c = checkQuote(f.quote, pages, src);
+      if (!c.found) missing++;
+      this.row(f, c, pages !== null ? pdf : null, { noSource, abstractOnly: abstractOnly && !pages, textName });
     }
-    const none = abstractOnly && !pages ? "not in the abstract" : "not found";
+    const none = noSource ? "have no source text to check" : abstractOnly && !pages ? "not in the abstract" : "not found";
     status.setText(`${status.getText()} ${missing ? `${missing} of ${findings.length} ${none}.` : "All quotes found."}`);
   }
 
-  private row(f: Finding, page: number | null, found: boolean, pdf: TFile | null, abstractOnly: boolean): void {
+  private row(f: Finding, c: QuoteCheck, pdf: TFile | null, how: { noSource: boolean; abstractOnly: boolean; textName: string }): void {
+    const { found, page, hint } = c;
+    const openPage = found ? page : hint?.page ?? null;
     const row = this.contentEl.createDiv({ cls: "srag-verify-row" });
     const head = [f.kind, f.outcome, f.effect, f.ci && `CI ${f.ci}`, f.p && `p ${f.p}`].filter(Boolean).join(" · ");
     row.createDiv({ text: head, cls: "srag-verify-head" });
     row.createEl("blockquote", { text: f.quote });
+    // A near-miss is for the human to read, never to stamp: show the source's own wording.
+    if (hint) row.createDiv({ text: `Source: ${hint.excerpt}`, cls: "srag-verify-source" });
     const bar = row.createDiv({ cls: "srag-verify-bar" });
     const label = found
-      ? page !== null ? `p. ${page}` : pdf ? "Found in text (page not located)" : "Found in extracted text"
-      : abstractOnly ? "Not in the abstract (full text not checked)" : "Not found";
-    bar.createSpan({ text: label, cls: found || abstractOnly ? "" : "srag-verify-missing" });
+      ? page !== null ? `p. ${page}` : `Found in ${how.textName}${pdf ? " (page not located)" : ""}`
+      : hint
+        ? `Possible match ${hint.page !== null ? `on p. ${hint.page}` : `in the ${how.textName}`} — wording differs`
+        : how.noSource ? "No source text to check"
+        : how.abstractOnly ? "Not in the abstract (full text not checked)" : "Not found";
+    bar.createSpan({ text: label, cls: found || how.abstractOnly || how.noSource ? "" : "srag-verify-missing" });
     if (f.verified) bar.createSpan({ text: `verified ${f.verified}`, cls: "setting-item-description" });
-    if (pdf && page !== null) {
+    if (pdf && openPage !== null) {
       bar.createEl("button", { text: "Open at page" }).onclick = () => {
         // The dialog covers the workspace: close it, and open the PDF beside the note.
         this.close();
-        void this.plugin.app.workspace.openLinkText(`${pdf.path}#page=${page}`, this.note.path, "split");
+        void this.plugin.app.workspace.openLinkText(`${pdf.path}#page=${openPage}`, this.note.path, "split");
       };
     }
     if (found && !f.verified) {

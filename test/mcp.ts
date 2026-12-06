@@ -792,6 +792,14 @@ async function serviceChecks(): Promise<void> {
     assert.equal(skipped.results.length, 0, "search_findings: retracted paper skipped by default");
     const shown = await retractedService.callTool("search_findings", { query: "cage", papers: ["jones2023"], rerank: false, excludeRetracted: false }) as any;
     assert.ok(shown.results.length > 0 && shown.results.every((r: any) => r.retracted === true), "search_findings: excludeRetracted=false lists them flagged");
+    // 0.11.8 r2 evidence: search_findings takes included / design like search_library, also on an explicit papers list.
+    const screenedF = new McpService({ ...plugin, library: { ...plugin.library, getItem: (k: string) => k === "jones2023" ? { ...plugin.library.getItem(k), include: "include", design: " RCT " } : plugin.library.getItem(k) } }, vault);
+    const sfKeys = async (extra: Record<string, unknown>) => [...new Set(((await screenedF.callTool("search_findings", { query: "cage", papers: ["jones2023", "smith2024"], rerank: false, ...extra })) as any).results.map((r: any) => r.citekey))];
+    assert.deepEqual(await sfKeys({ included: true }), ["jones2023"], "search_findings: included keeps screened-include papers only");
+    assert.deepEqual(await sfKeys({ design: ["rct"] }), ["jones2023"], "search_findings: design matches case-insensitively");
+    assert.deepEqual(await sfKeys({ design: ["cohort"] }), [], "search_findings: a design nobody has finds nothing");
+    assert.ok((await sfKeys({})).includes("jones2023"), "search_findings: no clinical filter changes nothing");
+    assert.ok(JSON.stringify(MCP_TOOLS.find((t) => t.name === "search_findings")!.inputSchema).includes('"included"'), "search_findings: schema advertises included / design");
     // Carbon 1.19b: year_to alone does not pull in undated references.
     const dated = { ...item, issued: { "date-parts": [[2019]] } };
     const undated = { ...item, issued: undefined };
@@ -1012,6 +1020,19 @@ async function screeningFieldChecks(): Promise<void> {
   assert.equal(robCleared.fields.rob_note, null);
   assert.equal(robCleared.fields.rob_tool, "RoB 2", "rob_tool, not named, is untouched");
   included.hash = robCleared.hash;
+
+  // 0.11.8 r2 evidence: level / design / screening_note clear with "" like guideline (the pane already does).
+  const lvlCleared = await service.callTool("set_reference_fields", {
+    citekey: "kq2024", expected_hash: included.hash, fields: { level: "", design: "", screening_note: "" },
+  }) as any;
+  assert.deepEqual([lvlCleared.fields.level, lvlCleared.fields.design, lvlCleared.fields.screening_note], [null, null, null], "an empty level / design / screening_note clears the field");
+  assert.ok(!/^(level|design|screening_note):/m.test(fake.files.get("References/kq.md")?.content ?? ""), "the cleared keys are gone from the note");
+  included.hash = lvlCleared.hash;
+  await assert.rejects(
+    () => service.callTool("set_reference_fields", { citekey: "kq2024", expected_hash: included.hash, fields: { level: "9" } }),
+    /INVALID_ARGUMENT: level must be one of/,
+    "level still only takes the known values"
+  );
 
   const retagged = await service.callTool("set_reference_fields", {
     citekey: "kq2024", expected_hash: included.hash,

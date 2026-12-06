@@ -6,6 +6,7 @@ import { summarizeSource, suggestMeshTerms } from "../ingest/summarize";
 import { summaryBlock } from "../data/reference";
 import { replaceSummaryBlock, extractSummaryBlock } from "../cite/bibliography";
 import { BackfillScope, inScope } from "../data/library";
+import { joinNote, splitNote } from "../data/merge";
 import { LLMClient } from "../llm/client";
 import { stashedText } from "../ingest/pdfStash";
 import { mapPool, poolWidth } from "../util/pool";
@@ -32,8 +33,8 @@ export async function backfillSummaries(
   plugin: ScholarRagPlugin,
   scope: BackfillScope = { kind: "all" }
 ): Promise<void> {
-  // summary_source is written before the summary text (see writeOne), so a crash in between leaves
-  // a note marked summarized with no summary: a missing heading counts as a missing summary.
+  // Older versions wrote summary_source before the summary text, so a crash in between left a note
+  // marked summarized with no summary: a missing heading counts as a missing summary.
   const needsSummary = (e: { file: TFile; item: CSLItem }) =>
     !e.item.summary_source || !hasSummaryHeading(plugin.app.metadataCache.getFileCache(e.file)?.headings);
   const todo = plugin.library
@@ -79,8 +80,8 @@ export async function backfillSummaries(
     /** The note's summary block when the work began; a different one at write time means the user
      *  (or MCP) saved a summary meanwhile, and the model's must not replace it. */
     summaryBefore: string | null;
-    /** summary_source was already set but the text is missing (interrupted write): the provenance
-     *  is no sign of a summary saved meanwhile, the text is. */
+    /** summary_source was already set but the text is missing (a note from before the one-write
+     *  save): the provenance is no sign of a summary saved meanwhile, the text is. */
     healing: boolean;
     error: unknown;
   }
@@ -95,33 +96,23 @@ export async function backfillSummaries(
       return;
     }
     if (!r.summary && !r.tags.length && !r.meshTried) return;
-    let wroteProvenance = false;
     let skipSummary = false;
-    let prev: { source: unknown; model: unknown } = { source: undefined, model: undefined };
-    const takeBackProvenance = () =>
-      // summary_source says "summarized": put back what it was (nothing, or the old tag of a note
-      // whose text was missing) so the next run retries this note.
-      wroteProvenance
-        ? plugin.app.fileManager.processFrontMatter(r.entry.file, (fm: Record<string, unknown>) => {
-            if (prev.source === undefined) delete fm.summary_source;
-            else fm.summary_source = prev.source;
-            if (prev.model === undefined) delete fm.summary_model;
-            else fm.summary_model = prev.model;
-          }).catch(() => undefined)
-        : Promise.resolve();
     try {
-      // Frontmatter first: processFrontMatter rewrites the file from its own copy, so a body
-      // appended before it is silently dropped.
-      await plugin.app.fileManager.processFrontMatter(r.entry.file, (fm: Record<string, unknown>) => {
+      // One write for the summary, its provenance and the tags, all judged against the note as it
+      // is now: a crash cannot leave new labels on an old summary, and a summary saved while the
+      // model worked is never overwritten (its text, or its provenance, differs from the start).
+      await plugin.app.vault.process(r.entry.file, (c) => {
+        skipSummary = false;
+        const note = splitNote(c);
+        if (!note) throw new Error("the frontmatter does not parse");
+        const { fm } = note;
+        let body = note.body;
         if (r.summary && r.sourceTag) {
-          // Checked against the note as it is now, in this same write: a summary saved while the
-          // model worked has set summary_source already.
-          if (fm.summary_source && !r.healing) skipSummary = true;
+          if (extractSummaryBlock(c) !== r.summaryBefore || (fm.summary_source && !r.healing)) skipSummary = true;
           else {
-            prev = { source: fm.summary_source, model: fm.summary_model };
             fm.summary_source = r.sourceTag;
             fm.summary_model = plugin.settings.llmModel;
-            wroteProvenance = true;
+            body = replaceSummaryBlock(body, summaryBlock(r.summary));
           }
         }
         if (r.tags.length) {
@@ -135,28 +126,12 @@ export async function backfillSummaries(
         // reached MIN_TAGS would add a non-CSL key — and a modify event, which re-chunks the
         // note for the search index — for nothing.
         if (r.meshTried) fm.mesh_backfilled = true;
+        return r.tags.length || r.meshTried || (r.summary && !skipSummary) ? joinNote(fm, body) : c;
       });
       if (r.tags.length) tagged++;
-      if (r.summary && skipSummary) edited++;
-      else if (r.summary) {
-        const block = summaryBlock(r.summary);
-        let changed = false;
-        try {
-          await plugin.app.vault.process(r.entry.file, (c) => {
-            if (extractSummaryBlock(c) !== r.summaryBefore) {
-              changed = true;
-              return c;
-            }
-            return replaceSummaryBlock(c, block);
-          });
-        } catch (err) {
-          await takeBackProvenance();
-          throw err;
-        }
-        if (changed) {
-          await takeBackProvenance();
-          edited++;
-        } else summarized++;
+      if (r.summary) {
+        if (skipSummary) edited++;
+        else summarized++;
       }
     } catch (err) {
       failed++;
@@ -191,7 +166,8 @@ export async function backfillSummaries(
         let sourceTag = "";
         let summaryBefore: string | null = null;
         const healing = !!e.item.summary_source;
-        const content = needsSummary(e) ? await plugin.app.vault.cachedRead(e.file) : "";
+        // Read for the summary, or for the stash that stands in for a missing abstract in the MeSH step.
+        const content = needsSummary(e) || (nTags < MIN_TAGS && !abstract) ? await plugin.app.vault.cachedRead(e.file) : "";
         const stash = stashedText(content);
         if (needsSummary(e) && (stash || abstract)) {
           summaryBefore = extractSummaryBlock(content);
@@ -236,9 +212,10 @@ export async function backfillSummaries(
           add(await buildTags({ ...opts, meshFromSummary: summary?.mesh || stored }));
           // Still short? A note summarized earlier kept no MeSH line — the summary body never
           // stored one — so ask for headings alone rather than re-summarizing the paper.
-          if (merged.length < MIN_TAGS && abstract) {
+          const askFrom = abstract || stash;
+          if (merged.length < MIN_TAGS && askFrom) {
             try {
-              const mesh = await suggestMeshTerms(llm, e.item, abstract);
+              const mesh = await suggestMeshTerms(llm, e.item, askFrom);
               add(await buildTags({ ...opts, meshFromSummary: mesh }));
               // Only a reply that actually arrived counts as "asked". A failure here must not
               // exclude the note forever — an expired key would otherwise mark the whole

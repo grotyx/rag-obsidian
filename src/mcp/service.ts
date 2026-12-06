@@ -2,8 +2,8 @@ import type ScholarRagPlugin from "../../main";
 import { openaiKey, type CSLItem, type SummarySections } from "../types";
 import { detectId, fetchMetadata, SourceId } from "../ingest/metadata";
 import { fetchPmcFullText, fetchPubmedRecord, PubmedHit, searchPubmedPage } from "../ingest/pubmedSearch";
-import { STASH_MARKER, stashedText } from "../ingest/pdfStash";
-import { SearchFilters } from "../index/store";
+import { stashRange, stashedText } from "../ingest/pdfStash";
+import { referenceAllowed, SearchFilters } from "../index/store";
 import type { RerankOutcome } from "../index/manager";
 import { summaryBlock, keywordsToTags } from "../data/reference";
 import { applyScreening, hasKq, INCLUDE_VALUES, LEVELS, ROB_OVERALL, ROB_TOOLS, ScreeningFields } from "../data/screening";
@@ -66,6 +66,8 @@ export const MCP_TOOLS: McpTool[] = [
       year_to: integer("Latest publication year.", 1000, 3000),
       author: string("Author family name, matched case-insensitively."),
       tags: strings("Tags that every paper must contain."),
+      included: { type: "boolean", description: "Only references screened include (screening field include = \"include\"). Also applies to `papers`." },
+      design: strings("Only references whose screening design equals one of these, case-insensitive. Also applies to `papers`."),
       kind: { type: "string", enum: ["comparative", "prognostic"], description: "Only this kind of finding." },
       rerank: { type: "boolean", description: "Use the hosted cross-encoder when available. Default true." },
       excludeRetracted: { type: "boolean", description: "Skip papers marked retracted: true. Default true; each result carries `retracted`." },
@@ -229,9 +231,9 @@ export const MCP_TOOLS: McpTool[] = [
         properties: {
           kq: strings("Key-question ids this reference bears on, e.g. [\"1\", \"3\"]."),
           include: { type: "string", enum: [...INCLUDE_VALUES], description: "Screening decision." },
-          level: { type: "string", enum: [...LEVELS], description: "Evidence level." },
-          design: string("Study design (free text)."),
-          screening_note: string("Free-text screening note."),
+          level: { type: "string", enum: [...LEVELS, ""], description: "Evidence level; empty string clears it." },
+          design: string("Study design (free text); empty string clears it."),
+          screening_note: string("Free-text screening note; empty string clears it."),
           guideline: string("Guideline the record was screened for, e.g. \"BE\"; empty string clears it."),
           study_id: string("Free-text id shared by all reports of one study (protocol, primary report, follow-up, correction); empty string clears it. Notes are not merged."),
           rob_tool: { type: "string", enum: [...ROB_TOOLS, ""], description: "Risk-of-bias tool used; empty string clears it." },
@@ -315,13 +317,6 @@ function enumArg<T extends string>(args: Record<string, unknown>, name: string, 
     throw new Error(`INVALID_ARGUMENT: ${name} must be one of ${allowed.join(", ")}`);
   }
   return value as T;
-}
-
-function optionalNonEmptyString(args: Record<string, unknown>, name: string): string | undefined {
-  const value = args[name];
-  if (value === undefined) return undefined;
-  if (typeof value !== "string" || !value.trim()) throw new Error(`INVALID_ARGUMENT: ${name} must be a non-empty string`);
-  return value.trim();
 }
 
 function yearOf(item: CSLItem): number {
@@ -484,6 +479,9 @@ export class McpService {
     const rerank = args.rerank !== false;
     if (args.excludeRetracted !== undefined && typeof args.excludeRetracted !== "boolean") throw new Error("INVALID_ARGUMENT: excludeRetracted must be a boolean");
     const excludeRetracted = args.excludeRetracted !== false;
+    // included / design are per-reference, so they scope an explicit `papers` list too.
+    const { included, design } = this.filtersOf(args);
+    const clinical: SearchFilters = { included, design };
     let keys = stringArrayArg(args, "papers");
     if (!keys) {
       if (!this.plugin.indexManager.ready) throw new Error(this.plugin.indexManager.rebuilding ? "INDEX_REBUILDING: a rebuild is running; retry when it finishes" : "INDEX_NOT_READY: call rebuild_search_index first");
@@ -503,6 +501,7 @@ export class McpService {
       if (!file || !item) continue;
       const retracted = item.retracted === true || item.retracted === "true";
       if (excludeRetracted && retracted) continue;
+      if (!referenceAllowed(clinical, item)) continue;
       try { await this.vault.assertPath(file.path, false); } catch { continue; }
       papersSearched++;
       const found = parseFindings(await this.plugin.app.vault.cachedRead(file)).filter((f) => !kind || f.kind === kind);
@@ -624,12 +623,14 @@ export class McpService {
     if (!file || !item) throw new Error(`NOT_FOUND: reference not found: ${citekey}`);
     const note = await this.vault.readFullNote(file.path);
     const raw = note.content;
-    const marker = raw.indexOf(STASH_MARKER);
+    // Only the stash goes; a section the user wrote below it stays.
+    const stash = stashRange(raw);
+    const own = stash ? `${raw.slice(0, stash[0])}${raw.slice(stash[1])}`.trimEnd() : raw;
     return {
       citekey, path: file.path, metadata: item,
-      content: (marker < 0 ? raw : raw.slice(0, marker).trimEnd()).slice(0, 50_000),
-      contentTruncated: (marker < 0 ? raw.length : marker) > 50_000,
-      fullTextOmitted: marker >= 0,
+      content: own.slice(0, 50_000),
+      contentTruncated: own.length > 50_000,
+      fullTextOmitted: stash !== null,
       hash: note.hash,
     };
   }
@@ -891,8 +892,8 @@ export class McpService {
     const screening: ScreeningFields = {
       kq: boundedStringArrayArg(fields, "kq"),
       include: enumArg(fields, "include", INCLUDE_VALUES),
-      level: enumArg(fields, "level", LEVELS),
-      design: optionalNonEmptyString(fields, "design"),
+      level: fields.level === "" ? "" : enumArg(fields, "level", LEVELS),
+      design: optionalString(fields, "design"),
       screening_note: optionalString(fields, "screening_note"),
       guideline: optionalString(fields, "guideline"),
       study_id: optionalString(fields, "study_id"),
