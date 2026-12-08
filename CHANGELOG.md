@@ -6,6 +6,11 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions
 
 ## [Unreleased]
 
+## [0.11.9] — 2026-12-08
+
+### Added
+- **One-click connect for Claude Code and Codex.** Settings → External AI (MCP) → **Connect Claude Code and Codex** registers this vault's library with each tool installed on this computer (`claude mcp add -s user`, `codex mcp add`; the Claude Code VS Code extension uses the same registration), replacing an earlier `rag-obsidian` entry, and reports connected / not installed / failed per tool. No command to paste. The registration runs Node.js by its absolute path, because Obsidian opened from the Dock does not see the shell PATH; if Node.js is missing it says so and changes nothing.
+
 ## [0.11.8] — 2026-12-06
 
 Fixes from two external reviews of 0.11.7 and three code reviews of the fixes.

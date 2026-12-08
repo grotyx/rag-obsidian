@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://community.obsidian.md/plugins/academic-paper-citation-manager"><img alt="Obsidian downloads" src="https://img.shields.io/badge/dynamic/json?logo=obsidian&color=7c3aed&label=downloads&query=%24%5B%22academic-paper-citation-manager%22%5D.downloads&url=https%3A%2F%2Fraw.githubusercontent.com%2Fobsidianmd%2Fobsidian-releases%2Fmaster%2Fcommunity-plugin-stats.json"></a>
-  <a href="https://github.com/grotyx/rag-obsidian/releases/latest"><img alt="version" src="https://img.shields.io/badge/version-0.11.8-8b5cf6"></a>
+  <a href="https://github.com/grotyx/rag-obsidian/releases/latest"><img alt="version" src="https://img.shields.io/badge/version-0.11.9-8b5cf6"></a>
   <a href="https://obsidian.md"><img alt="Obsidian" src="https://img.shields.io/badge/Obsidian-1.11.4%2B-a78bfa"></a>
   <a href="https://github.com/grotyx/rag-obsidian/blob/main/LICENSE"><img alt="license" src="https://img.shields.io/badge/license-MIT-green"></a>
 </p>
@@ -216,7 +216,7 @@ abrir o vault sincronizado e ativar o plugin — sem Node, sem build.
 ### Conectar o Claude Code ou o Codex
 
 No Obsidian Desktop, abra **Settings → Refwright → External AI (MCP)**,
-ative o acesso e copie o comando gerado para o Claude Code ou a configuração do Codex. Mantenha este
+ative o acesso e clique em **Connect** em "Connect Claude Code and Codex" (ou copie o comando gerado para o Claude Code ou a configuração do Codex). Mantenha este
 vault aberto enquanto usa as ferramentas. Consulte o [guia completo do MCP](docs/MCP.md) para a lista de ferramentas,
 o fluxo de edição segura, exemplos de prompts, o modelo de segurança e a solução de problemas.
 

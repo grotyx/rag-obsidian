@@ -35,10 +35,15 @@ running Obsidian plugin
 1. Open the target vault in Obsidian Desktop.
 2. Go to **Settings → Refwright → External AI (MCP)**.
 3. Enable **MCP access**.
-4. Copy the generated Claude Code command or Codex configuration.
-5. Restart or refresh the external client's MCP connections.
+4. Press **Connect** under **Connect Claude Code and Codex**. It runs `claude mcp add -s user …`
+   and `codex mcp add …` for each tool installed on this computer (the Claude Code VS Code
+   extension uses the same registration), replacing an earlier `rag-obsidian` entry, and shows
+   connected / not installed / failed per tool. It registers an absolute path to Node.js, which it
+   needs (https://nodejs.org); press it again after moving the vault.
+5. Start a new Claude Code or Codex session.
 
-Prefer the copy buttons: they quote the exact bridge and vault paths correctly.
+For other clients, or to do it by hand, copy the generated command or configuration instead: the
+copy buttons quote the exact bridge and vault paths correctly.
 After migrating from 0.5.x, copy the setup again because the plugin directory—and therefore the
 bridge path—changed. The MCP server name `rag-obsidian` does not need to change.
 

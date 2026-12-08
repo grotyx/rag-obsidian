@@ -63,6 +63,7 @@ import { FolderSuggestModal } from "./src/ui/FolderSuggestModal";
 import { McpVault } from "./src/mcp/vault";
 import { McpService, mcpToolsFor } from "./src/mcp/service";
 import { assertVaultPath, McpHttpServer, McpServerStatus } from "./src/mcp/http";
+import { connectAgents, connectSummary } from "./src/mcp/connect";
 import { str, rec, text } from "./src/util/json";
 import { keepExistingTarget, safeFileName, textHash } from "./src/util/sanitize";
 import { compileMcpManuscript } from "./src/write/manuscript";
@@ -567,6 +568,24 @@ export default class ScholarRagPlugin extends Plugin {
 
   mcpSetupSnippets(): { claudeCode: string; codex: string; opencode: string; agy: string } | null {
     return this.mcpServer?.setupSnippets() ?? null;
+  }
+
+  /** "Connect Claude Code and Codex": register this vault's bridge with each installed agent. */
+  async connectMcpClients(): Promise<void> {
+    const paths = this.mcpServer?.connectPaths();
+    if (!paths) {
+      new Notice("MCP access is available in Obsidian desktop only");
+      return;
+    }
+    const notice = new Notice("Connecting Claude Code and Codex…", 0);
+    try {
+      const results = await connectAgents(paths.bridgePath, paths.vaultPath);
+      notice.hide();
+      new Notice(connectSummary(results), 15000);
+    } catch (error) {
+      notice.hide();
+      new Notice(`Connect failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   async setMcpEnabled(enabled: boolean): Promise<void> {

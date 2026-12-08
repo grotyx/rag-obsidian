@@ -713,6 +713,28 @@ export class ScholarRagSettingTab extends PluginSettingTab {
           () => s.mcpEnabled
         ),
         {
+          name: "Connect Claude Code and Codex",
+          desc:
+            "Registers this library with the AI tools installed on this computer: Claude Code (also used by its " +
+            "VS Code extension) and Codex. Needs Node.js. Run it again after moving the vault.",
+          visible: () => s.mcpEnabled,
+          render: (setting) => {
+            setting.addButton((b) =>
+              b
+                .setButtonText("Connect")
+                .setCta()
+                .onClick(async () => {
+                  b.setDisabled(true);
+                  try {
+                    await this.plugin.connectMcpClients();
+                  } finally {
+                    b.setDisabled(false);
+                  }
+                })
+            );
+          },
+        },
+        {
           name: "Connect an MCP client",
           desc: "Copy the setup for this vault. The access token is discovered locally and is never copied.",
           visible: () => s.mcpEnabled && !!plugin.mcpSetupSnippets(),

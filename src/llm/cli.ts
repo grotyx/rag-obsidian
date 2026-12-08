@@ -94,9 +94,17 @@ export function promptFromMessages(messages: ChatMessage[], system: string): str
  *  Dock does not inherit the shell PATH, so a bare command name would fail — probe absolute
  *  paths instead. `~/.opencode/bin/opencode` is checked first because the owner's npm-installed
  *  `~/.local/bin/opencode` wrapper is currently broken ("postinstall script was not run"). */
-export function cliCandidates(provider: "codex" | "opencode", home: string, platform: string): string[] {
+export function cliCandidates(provider: "codex" | "opencode" | "claude", home: string, platform: string): string[] {
   const posix =
-    provider === "opencode"
+    provider === "claude"
+      ? [
+          `${home}/.local/bin/claude`,
+          `${home}/.claude/local/claude`,
+          `/opt/homebrew/bin/claude`,
+          `/usr/local/bin/claude`,
+          `${home}/.npm-global/bin/claude`,
+        ]
+      : provider === "opencode"
       ? [
           `${home}/.opencode/bin/opencode`,
           `${home}/.local/bin/opencode`,
@@ -112,7 +120,9 @@ export function cliCandidates(provider: "codex" | "opencode", home: string, plat
         ];
   if (platform !== "win32") return posix;
   const npm = `${home}\\AppData\\Roaming\\npm`;
-  return [...posix, `${npm}\\${provider}.cmd`, `${npm}\\${provider}.exe`];
+  // Claude Code's native installer puts claude.exe in %USERPROFILE%\.local\bin.
+  const native = provider === "claude" ? [`${home}\\.local\\bin\\claude.exe`] : [];
+  return [...native, ...posix, `${npm}\\${provider}.cmd`, `${npm}\\${provider}.exe`];
 }
 
 /** Quote one argument for cmd.exe: wrap in double quotes, double any inside. */

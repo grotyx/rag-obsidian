@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://community.obsidian.md/plugins/academic-paper-citation-manager"><img alt="Obsidian downloads" src="https://img.shields.io/badge/dynamic/json?logo=obsidian&color=7c3aed&label=downloads&query=%24%5B%22academic-paper-citation-manager%22%5D.downloads&url=https%3A%2F%2Fraw.githubusercontent.com%2Fobsidianmd%2Fobsidian-releases%2Fmaster%2Fcommunity-plugin-stats.json"></a>
-  <a href="https://github.com/grotyx/rag-obsidian/releases/latest"><img alt="version" src="https://img.shields.io/badge/version-0.11.8-8b5cf6"></a>
+  <a href="https://github.com/grotyx/rag-obsidian/releases/latest"><img alt="version" src="https://img.shields.io/badge/version-0.11.9-8b5cf6"></a>
   <a href="https://obsidian.md"><img alt="Obsidian" src="https://img.shields.io/badge/Obsidian-1.11.4%2B-a78bfa"></a>
   <a href="https://github.com/grotyx/rag-obsidian/blob/main/LICENSE"><img alt="license" src="https://img.shields.io/badge/license-MIT-green"></a>
 </p>
@@ -216,7 +216,7 @@ npm run deploy              # builds + copies the plugin into your vault
 ### 连接 Claude Code 或 Codex
 
 在 Obsidian 桌面端，打开 **Settings → Refwright → External AI (MCP)**，
-启用访问，然后复制生成的 Claude Code 命令或 Codex 配置。使用这些工具期间请保持该
+启用访问，然后在 "Connect Claude Code and Codex" 处点击 **Connect**（或复制生成的 Claude Code 命令或 Codex 配置）。使用这些工具期间请保持该
 vault 处于打开状态。工具列表、安全编辑工作流、示例提示词、安全模型和故障排除，
 请参见[完整的 MCP 指南](docs/MCP.md)。
 

@@ -147,6 +147,7 @@ import type { CSLItem, Watch } from "../src/types";
 import { captureId, uniquePath } from "../src/util/capture";
 import { bookmarkletUrl, findPaperId, cleanUrlDoi } from "../src/util/bookmarklet";
 import { replaceStash } from "../src/ingest/pdfImport";
+import { connectCommands, connectSummary, firstLine, newestFirst, nodeCandidates, onPath } from "../src/mcp/connect";
 import { newRecords, watchSection, recordFromItem, addLink, digestNote, runWatch, validWatches, WatchDeps, WatchResult, collectPages, mergeSeen, shiftDate, SEEN_CAP } from "../src/data/watches";
 import { searchLogNote, suffixedPath, parseSearchLog, searchLogTotals, countedSearchLogs } from "../src/data/searchLog";
 
@@ -1058,6 +1059,48 @@ AID - 10.1000/xyz123 [doi]
 {
   check(winQuote("model_reasoning_effort=\"low\"") === '"model_reasoning_effort=""low"""', "winQuote: inner quotes doubled, whole arg wrapped");
   check(winQuote("C:\\Temp dir\\last.txt") === '"C:\\Temp dir\\last.txt"', "winQuote: a path with a space stays one argument");
+}
+
+// ---------- mcp/connect.ts: one-click Claude Code / Codex registration ----------
+{
+  const claude = connectCommands("claude", "/opt/homebrew/bin/node", "/v/.obsidian/plugins/p/mcp-bridge.cjs", "/v");
+  check(
+    claude.add.join(" ") ===
+      "mcp add -s user --transport stdio rag-obsidian -- /opt/homebrew/bin/node /v/.obsidian/plugins/p/mcp-bridge.cjs --vault /v",
+    "connectCommands: claude registers user scope, stdio, absolute node"
+  );
+  check(claude.remove.join(" ") === "mcp remove -s user rag-obsidian", "connectCommands: claude removes the user-scope entry first");
+  const codex = connectCommands("codex", "C:\\nodejs\\node.exe", "C:\\v\\b.cjs", "C:\\v");
+  check(codex.add.join("|") === "mcp|add|rag-obsidian|--|C:\\nodejs\\node.exe|C:\\v\\b.cjs|--vault|C:\\v", "connectCommands: codex add argv");
+  check(codex.remove.join(" ") === "mcp remove rag-obsidian", "connectCommands: codex remove argv");
+
+  check(newestFirst(["v9.0.0", "v22.11.0", "v20.18.1"]).join(",") === "v22.11.0,v20.18.1,v9.0.0", "newestFirst: numeric, not lexical");
+  const mac = nodeCandidates("/Users/x", "darwin", ["/usr/bin", "/custom/bin/"], ["v20.1.0", "v22.0.0"]);
+  check(mac[0] === "/usr/bin/node" && mac[1] === "/custom/bin/node", "nodeCandidates: PATH entries first, trailing slash dropped");
+  check(mac.includes("/opt/homebrew/bin/node") && mac.includes("/Users/x/.local/bin/node"), "nodeCandidates: Homebrew and ~/.local/bin probed");
+  check(
+    mac.indexOf("/Users/x/.nvm/versions/node/v22.0.0/bin/node") < mac.indexOf("/Users/x/.nvm/versions/node/v20.1.0/bin/node"),
+    "nodeCandidates: newest nvm node first"
+  );
+  const win = nodeCandidates("C:\\Users\\x", "win32", ["C:\\tools"], [], { programFiles: "C:\\Program Files", localAppData: "C:\\Users\\x\\AppData\\Local" });
+  check(win[0] === "C:\\Program Files\\nodejs\\node.exe", "nodeCandidates: win32 Program Files first");
+  check(win.includes("C:\\Users\\x\\AppData\\Local\\Programs\\nodejs\\node.exe"), "nodeCandidates: win32 per-user install");
+  check(win.includes("C:\\tools\\node.exe") && !win.some((p) => p.includes("/opt/homebrew")), "nodeCandidates: win32 PATH .exe, no POSIX paths");
+  check(onPath("codex", ["C:\\npm"], "win32").join(",") === "C:\\npm\\codex.exe,C:\\npm\\codex.cmd", "onPath: win32 tries .exe then .cmd");
+  check(onPath("claude", ["", "/a"], "linux").join(",") === "/a/claude", "onPath: empty PATH entries skipped");
+
+  const claudeMac = cliCandidates("claude", "/Users/x", "darwin");
+  check(claudeMac[0] === "/Users/x/.local/bin/claude", "cliCandidates: claude native installer location first");
+  check(cliCandidates("claude", "C:\\Users\\x", "win32")[0] === "C:\\Users\\x\\.local\\bin\\claude.exe", "cliCandidates: win32 claude.exe from the native installer first");
+
+  check(connectSummary(null).includes("https://nodejs.org"), "connectSummary: no node → says where to get Node.js");
+  const summary = connectSummary([
+    { agent: "claude", status: "connected" },
+    { agent: "codex", status: "failed", detail: "boom" },
+  ]);
+  check(summary.includes("Claude Code: connected") && summary.includes("Codex: failed (boom)") && summary.includes("new Claude Code or Codex session"), "connectSummary: per-tool lines + restart hint");
+  check(!connectSummary([{ agent: "claude", status: "missing" }, { agent: "codex", status: "missing" }]).includes("session"), "connectSummary: no restart hint when nothing connected");
+  check(firstLine("\n  error: bad\nmore") === "error: bad", "firstLine: first non-empty line, trimmed");
 }
 
 // ---------- llm/cli.ts: shouldUseShell / spawnInvocation ----------

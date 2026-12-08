@@ -209,8 +209,14 @@ export class McpHttpServer {
       : { running: false, vaultPath: this.options.vaultPath };
   }
 
+  /** The vault and bridge every agent registration points at. */
+  connectPaths(): { vaultPath: string; bridgePath: string } {
+    return { vaultPath: this.options.vaultPath, bridgePath: `${this.options.pluginPath}/mcp-bridge.cjs` };
+  }
+
   setupSnippets(): { claudeCode: string; codex: string; opencode: string; agy: string } {
-    return mcpSetupSnippets(this.options.vaultPath, `${this.options.pluginPath}/mcp-bridge.cjs`);
+    const { vaultPath, bridgePath } = this.connectPaths();
+    return mcpSetupSnippets(vaultPath, bridgePath);
   }
 
   /** start / stop / restart run one at a time: `info` is only set after several awaits, so an
