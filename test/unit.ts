@@ -1076,14 +1076,16 @@ AID - 10.1000/xyz123 [doi]
 
   check(newestFirst(["v9.0.0", "v22.11.0", "v20.18.1"]).join(",") === "v22.11.0,v20.18.1,v9.0.0", "newestFirst: numeric, not lexical");
   const mac = nodeCandidates("/Users/x", "darwin", ["/usr/bin", "/custom/bin/"], ["v20.1.0", "v22.0.0"]);
-  check(mac[0] === "/usr/bin/node" && mac[1] === "/custom/bin/node", "nodeCandidates: PATH entries first, trailing slash dropped");
+  check(mac[0] === "/Users/x/.manuwright/node/bin/node", "nodeCandidates: the ManuWright installer's Node.js before an older one on PATH");
+  check(mac[1] === "/usr/bin/node" && mac[2] === "/custom/bin/node", "nodeCandidates: then PATH entries, trailing slash dropped");
   check(mac.includes("/opt/homebrew/bin/node") && mac.includes("/Users/x/.local/bin/node"), "nodeCandidates: Homebrew and ~/.local/bin probed");
   check(
     mac.indexOf("/Users/x/.nvm/versions/node/v22.0.0/bin/node") < mac.indexOf("/Users/x/.nvm/versions/node/v20.1.0/bin/node"),
     "nodeCandidates: newest nvm node first"
   );
   const win = nodeCandidates("C:\\Users\\x", "win32", ["C:\\tools"], [], { programFiles: "C:\\Program Files", localAppData: "C:\\Users\\x\\AppData\\Local" });
-  check(win[0] === "C:\\Program Files\\nodejs\\node.exe", "nodeCandidates: win32 Program Files first");
+  check(win[0] === "C:\\Users\\x\\AppData\\Local\\manuwright\\node\\node.exe", "nodeCandidates: win32 ManuWright installer's Node.js first");
+  check(win[1] === "C:\\Program Files\\nodejs\\node.exe", "nodeCandidates: win32 then Program Files");
   check(win.includes("C:\\Users\\x\\AppData\\Local\\Programs\\nodejs\\node.exe"), "nodeCandidates: win32 per-user install");
   check(win.includes("C:\\tools\\node.exe") && !win.some((p) => p.includes("/opt/homebrew")), "nodeCandidates: win32 PATH .exe, no POSIX paths");
   check(onPath("codex", ["C:\\npm"], "win32").join(",") === "C:\\npm\\codex.exe,C:\\npm\\codex.cmd", "onPath: win32 tries .exe then .cmd");

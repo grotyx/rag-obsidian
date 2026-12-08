@@ -6,6 +6,11 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions
 
 ## [Unreleased]
 
+## [0.11.11] — 2026-12-09
+
+### Fixed
+- **Connect Claude Code and Codex prefers the ManuWright installer's Node.js.** The installer adds its own Node.js (`~/.manuwright/node`, `%LOCALAPPDATA%\manuwright\node`) only when the computer's is missing or older than 18; Connect now registers that one before an older Node.js on PATH or in Program Files, which cannot run the library bridge.
+
 ## [0.11.10] — 2026-12-08
 
 ### Fixed

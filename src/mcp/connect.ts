@@ -41,7 +41,8 @@ export function newestFirst(versions: string[]): string[] {
 }
 
 /** Where `node` may live. Obsidian launched from the Dock has only /usr/bin:/bin:/usr/sbin:/sbin
- *  on PATH, so the registered command must be an absolute path found by probing. */
+ *  on PATH, so the registered command must be an absolute path found by probing. The ManuWright
+ *  installer's own Node.js comes first: it adds one only when the computer's is missing or too old. */
 export function nodeCandidates(
   home: string,
   platform: string,
@@ -51,19 +52,18 @@ export function nodeCandidates(
 ): string[] {
   if (platform === "win32") {
     return [
+      ...(env.localAppData ? [`${env.localAppData}\\manuwright\\node\\node.exe`] : []),
       ...(env.programFiles ? [`${env.programFiles}\\nodejs\\node.exe`] : []),
       ...(env.localAppData ? [`${env.localAppData}\\Programs\\nodejs\\node.exe`] : []),
-      // The ManuWright installer's own Node.js.
-      ...(env.localAppData ? [`${env.localAppData}\\manuwright\\node\\node.exe`] : []),
       ...onPath("node", pathDirs, platform),
     ];
   }
   return [
+    `${home}/.manuwright/node/bin/node`,
     ...onPath("node", pathDirs, platform),
     "/opt/homebrew/bin/node",
     "/usr/local/bin/node",
     `${home}/.local/bin/node`,
-    `${home}/.manuwright/node/bin/node`, // the ManuWright installer's own Node.js
     `${home}/.volta/bin/node`,
     ...newestFirst(nvmVersions).map((v) => `${home}/.nvm/versions/node/${v}/bin/node`),
   ];
