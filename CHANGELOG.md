@@ -6,6 +6,12 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions
 
 ## [Unreleased]
 
+## [0.11.10] — 2026-12-08
+
+### Fixed
+- **Connect Claude Code and Codex no longer removes a working connection.** It first checks the existing `rag-obsidian` entry; if it already runs this vault's library with the same Node.js, it reports "already connected" and changes nothing. Before, it always removed the entry first, so a failed re-add left the tool with no connection.
+- Connect now finds the Node.js the ManuWright installer puts in `~/.manuwright/node` (Windows: `%LOCALAPPDATA%\manuwright\node`).
+
 ## [0.11.9] — 2026-12-08
 
 ### Added

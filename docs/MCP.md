@@ -37,9 +37,11 @@ running Obsidian plugin
 3. Enable **MCP access**.
 4. Press **Connect** under **Connect Claude Code and Codex**. It runs `claude mcp add -s user …`
    and `codex mcp add …` for each tool installed on this computer (the Claude Code VS Code
-   extension uses the same registration), replacing an earlier `rag-obsidian` entry, and shows
-   connected / not installed / failed per tool. It registers an absolute path to Node.js, which it
-   needs (https://nodejs.org); press it again after moving the vault.
+   extension uses the same registration) and shows connected / already connected / not installed /
+   failed per tool. An entry that already runs this vault's bridge with the same Node.js is left
+   alone; any other `rag-obsidian` entry is replaced. It registers an absolute path to Node.js, which
+   it needs (https://nodejs.org, or the one the ManuWright installer puts in `~/.manuwright/node`);
+   press it again after moving the vault.
 5. Start a new Claude Code or Codex session.
 
 For other clients, or to do it by hand, copy the generated command or configuration instead: the

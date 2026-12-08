@@ -147,7 +147,7 @@ import type { CSLItem, Watch } from "../src/types";
 import { captureId, uniquePath } from "../src/util/capture";
 import { bookmarkletUrl, findPaperId, cleanUrlDoi } from "../src/util/bookmarklet";
 import { replaceStash } from "../src/ingest/pdfImport";
-import { connectCommands, connectSummary, firstLine, newestFirst, nodeCandidates, onPath } from "../src/mcp/connect";
+import { alreadyRegistered, connectCommands, connectSummary, firstLine, GET_COMMAND, newestFirst, nodeCandidates, onPath } from "../src/mcp/connect";
 import { newRecords, watchSection, recordFromItem, addLink, digestNote, runWatch, validWatches, WatchDeps, WatchResult, collectPages, mergeSeen, shiftDate, SEEN_CAP } from "../src/data/watches";
 import { searchLogNote, suffixedPath, parseSearchLog, searchLogTotals, countedSearchLogs } from "../src/data/searchLog";
 
@@ -1101,6 +1101,20 @@ AID - 10.1000/xyz123 [doi]
   check(summary.includes("Claude Code: connected") && summary.includes("Codex: failed (boom)") && summary.includes("new Claude Code or Codex session"), "connectSummary: per-tool lines + restart hint");
   check(!connectSummary([{ agent: "claude", status: "missing" }, { agent: "codex", status: "missing" }]).includes("session"), "connectSummary: no restart hint when nothing connected");
   check(firstLine("\n  error: bad\nmore") === "error: bad", "firstLine: first non-empty line, trimmed");
+
+  // 0.11.10: the ManuWright installer's Node.js, and never removing a registration that already works
+  check(mac.includes("/Users/x/.manuwright/node/bin/node"), "nodeCandidates: ManuWright installer's ~/.manuwright/node/bin/node");
+  check(win.includes("C:\\Users\\x\\AppData\\Local\\manuwright\\node\\node.exe"), "nodeCandidates: win32 ManuWright installer's %LOCALAPPDATA%\\manuwright\\node");
+  check(GET_COMMAND.join(" ") === "mcp get rag-obsidian", "GET_COMMAND: mcp get rag-obsidian");
+  const claudeGet = "rag-obsidian:\n  Scope: User config\n  Command: /opt/homebrew/bin/node\n  Args: /v/.obsidian/plugins/p/mcp-bridge.cjs --vault /v\n";
+  check(alreadyRegistered(claudeGet, "/opt/homebrew/bin/node", "/v/.obsidian/plugins/p/mcp-bridge.cjs", "darwin"), "alreadyRegistered: same node and bridge → leave it");
+  check(!alreadyRegistered(claudeGet.replace("/opt/homebrew/bin/node", "node"), "/opt/homebrew/bin/node", "/v/.obsidian/plugins/p/mcp-bridge.cjs", "darwin"), "alreadyRegistered: bare `node` differs from the absolute path → re-register");
+  check(!alreadyRegistered(claudeGet, "/opt/homebrew/bin/node", "/other/.obsidian/plugins/p/mcp-bridge.cjs", "darwin"), "alreadyRegistered: another vault's bridge → re-register");
+  check(!alreadyRegistered(claudeGet.toUpperCase(), "/opt/homebrew/bin/node", "/v/.obsidian/plugins/p/mcp-bridge.cjs", "darwin"), "alreadyRegistered: case-sensitive off Windows");
+  check(alreadyRegistered("Args: /Users/x/\u1100\u1162\u110b\u1175\u11ab/b.cjs Command: /n/node", "/n/node", "/Users/x/\uac1c\uc778/b.cjs", "darwin"), "alreadyRegistered: NFD output matches NFC path");
+  const codexWinGet = 'command: C:\\\\Program Files\\\\nodejs\\\\node.exe\n  args: C:\\\\Users\\\\X\\\\Vault\\\\.obsidian\\\\plugins\\\\p\\\\mcp-bridge.cjs --vault C:\\\\Users\\\\X\\\\Vault';
+  check(alreadyRegistered(codexWinGet, "C:\\Program Files\\nodejs\\node.exe", "c:/users/x/vault/.obsidian/plugins/p/mcp-bridge.cjs", "win32"), "alreadyRegistered: win32 escaped backslashes, case and slash style ignored");
+  check(connectSummary([{ agent: "claude", status: "already" }, { agent: "codex", status: "missing" }]).startsWith("Claude Code: already connected"), "connectSummary: already connected line");
 }
 
 // ---------- llm/cli.ts: shouldUseShell / spawnInvocation ----------

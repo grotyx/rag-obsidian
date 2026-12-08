@@ -38,8 +38,10 @@ mcp-bridge.cjs (Node 표준 라이브러리만 사용)
 3. **Enable MCP access**를 켭니다.
 4. **Connect Claude Code and Codex** 의 **Connect** 를 누릅니다. 이 컴퓨터에 설치된 도구마다
    `claude mcp add -s user …`, `codex mcp add …` 를 실행하고(Claude Code VS Code 확장도 같은 등록을
-   씁니다), 예전 `rag-obsidian` 항목은 바꿔 넣으며, 도구별로 연결됨 / 설치 안 됨 / 실패를 보여 줍니다.
-   Node.js 의 절대 경로를 등록하므로 Node.js 가 필요합니다(https://nodejs.org). vault 를 옮겼으면 다시 누릅니다.
+   씁니다), 도구별로 연결됨 / 이미 연결됨 / 설치 안 됨 / 실패를 보여 줍니다. 이미 이 vault 의 bridge 와
+   같은 Node.js 로 등록돼 있으면 건드리지 않고, 다른 `rag-obsidian` 항목은 바꿔 넣습니다. Node.js 의 절대
+   경로를 등록하므로 Node.js 가 필요합니다(https://nodejs.org, 또는 ManuWright 설치 도우미가 `~/.manuwright/node`
+   에 넣은 것). vault 를 옮겼으면 다시 누릅니다.
 5. Claude Code 나 Codex 세션을 새로 시작합니다.
 
 다른 클라이언트이거나 직접 설정하려면 명령이나 설정을 복사합니다. 설정 화면의 복사 버튼을 쓰는 것이 가장 안전합니다. 경로에 공백이나 따옴표가 있어도 현재

@@ -3,7 +3,7 @@
 > Display name: **Refwright** (was "Academic Paper Citation Manager" through 0.8.2) · plugin id:
 > `academic-paper-citation-manager` (`rag-obsidian` through 0.5.2; see the 0.6 migration guide).
 
-**Version**: 0.11.9 · **Status**: Community-ready desktop build + live-vault Claude Code/Codex MCP
+**Version**: 0.11.10 · **Status**: Community-ready desktop build + live-vault Claude Code/Codex MCP
 **Docs**: [README](README.md) (user) · [User guide](docs/manual/README.md) (screenshots, en/ko/zh/ja/es; `scripts/manual/capture.py` reshoots them) · [MCP](docs/MCP.md) (Claude Code/Codex) · [PLAN](PLAN.md) (design/roadmap) · [CHANGELOG](CHANGELOG.md)
 
 > This file orchestrates the project for any future session. Read it first when resuming.
@@ -118,7 +118,7 @@ Claude Code / Codex → generated stdio bridge → authenticated 127.0.0.1 MCP s
 | `mcp/protocol.ts` | minimal JSON-RPC/MCP initialize, tools/list and tools/call contract |
 | `mcp/bridge.ts` | source generator for the standalone Node stdio bridge written beside `main.js` |
 | `mcp/http.ts` | desktop-only authenticated loopback lifecycle, discovery file, setup snippets, realpath containment |
-| `mcp/connect.ts` | "Connect Claude Code and Codex" (Settings → External AI): `claude mcp add -s user` / `codex mcp add` for each installed CLI (earlier `rag-obsidian` entry removed first), `node` registered by absolute path (`nodeCandidates`: Dock-launched Obsidian lacks the shell PATH); argv builders, probe lists and the summary are pure |
+| `mcp/connect.ts` | "Connect Claude Code and Codex" (Settings → External AI): `mcp get` first — an entry already running this bridge with this node is left untouched ("already connected"); otherwise `claude mcp add -s user` / `codex mcp add` for each installed CLI (earlier `rag-obsidian` entry removed first), `node` registered by absolute path (`nodeCandidates`: Dock-launched Obsidian lacks the shell PATH); argv builders, probe lists and the summary are pure |
 | `mcp/vault.ts` | Markdown-only vault CRUD, pagination, hash-based concurrency checks, serialized writes |
 | `mcp/service.ts` | library/PubMed/search/writing tool schemas and dispatch, including `add_reference` (tags a new note with its PubMed MeSH headings + author keywords, no LLM) and external source-read/summary-save (`get_reference_source` prefers a linked PDF's stashed extracted text over PMC full text over the abstract) and `find_citing_papers` (OpenAlex `citingWorks`, injectable dep) and `set_reference_fields` (screening kq/include/level/design/screening_note/guideline and rob_tool/rob_overall/rob_note, fields only; `list_references` filters on kq/include/guideline); deliberately bypasses chat/summary/rerank LLM paths |
 | `write/docx.ts` + `write/pandoc.ts` | "Export manuscript to Word": Pandoc with the bundled `styles/manuscript-reference.docx` (esbuild `.docx` binary loader); `pandocCandidates` is the pure probe list |

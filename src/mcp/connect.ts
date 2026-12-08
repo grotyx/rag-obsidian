@@ -53,6 +53,8 @@ export function nodeCandidates(
     return [
       ...(env.programFiles ? [`${env.programFiles}\\nodejs\\node.exe`] : []),
       ...(env.localAppData ? [`${env.localAppData}\\Programs\\nodejs\\node.exe`] : []),
+      // The ManuWright installer's own Node.js.
+      ...(env.localAppData ? [`${env.localAppData}\\manuwright\\node\\node.exe`] : []),
       ...onPath("node", pathDirs, platform),
     ];
   }
@@ -61,6 +63,7 @@ export function nodeCandidates(
     "/opt/homebrew/bin/node",
     "/usr/local/bin/node",
     `${home}/.local/bin/node`,
+    `${home}/.manuwright/node/bin/node`, // the ManuWright installer's own Node.js
     `${home}/.volta/bin/node`,
     ...newestFirst(nvmVersions).map((v) => `${home}/.nvm/versions/node/${v}/bin/node`),
   ];
@@ -83,7 +86,28 @@ export function connectCommands(
     : { remove: ["mcp", "remove", SERVER], add: ["mcp", "add", SERVER, "--", ...server] };
 }
 
-export type ConnectResult = { agent: ConnectAgent; status: "connected" | "missing" | "failed"; detail?: string };
+/** `<cli> mcp get rag-obsidian` argv (the same for claude and codex). */
+export const GET_COMMAND = ["mcp", "get", SERVER];
+
+/** Paths as they compare in `mcp get` output: Unicode NFC (macOS paths can come back decomposed);
+ *  on Windows also case-insensitive, with `\\` (codex escapes backslashes) and `\` read as `/`. */
+function comparable(text: string, platform: string): string {
+  const nfc = text.normalize("NFC");
+  return platform === "win32" ? nfc.replace(/\\\\/g, "\\").replace(/\\/g, "/").toLowerCase() : nfc;
+}
+
+/** True when an existing registration already runs this bridge with this node — then nothing is
+ *  removed or re-added, so a working entry can never be lost to a failed add. */
+export function alreadyRegistered(getOutput: string, node: string, bridge: string, platform: string): boolean {
+  const out = comparable(getOutput, platform);
+  return out.includes(comparable(bridge, platform)) && out.includes(comparable(node, platform));
+}
+
+export type ConnectResult = {
+  agent: ConnectAgent;
+  status: "connected" | "already" | "missing" | "failed";
+  detail?: string;
+};
 
 const LABEL: Record<ConnectAgent, string> = { claude: "Claude Code", codex: "Codex" };
 
@@ -95,6 +119,8 @@ export function connectSummary(results: ConnectResult[] | null): string {
   const lines = results.map((r) =>
     r.status === "connected"
       ? `${LABEL[r.agent]}: connected`
+      : r.status === "already"
+        ? `${LABEL[r.agent]}: already connected`
       : r.status === "missing"
         ? `${LABEL[r.agent]}: not installed`
         : `${LABEL[r.agent]}: failed${r.detail ? ` (${r.detail})` : ""}`
@@ -143,31 +169,34 @@ export async function connectAgents(bridge: string, vault: string): Promise<Conn
   );
   if (!node) return null;
 
-  const run = (bin: string, args: string[]): Promise<{ code: number | null; err: string }> =>
+  const run = (bin: string, args: string[]): Promise<{ code: number | null; out: string; err: string }> =>
     new Promise((resolve) => {
       const shell = shouldUseShell(process.platform, bin);
       const invocation = spawnInvocation(bin, args, shell);
       // npm-installed claude/codex are `#!/usr/bin/env node` scripts: node's folder goes on PATH.
       const env = buildCliEnv(process.env, [path.dirname(node), path.dirname(bin), hostPath].join(path.delimiter));
+      let out = "";
       let err = "";
       let done = false;
       const finish = (code: number | null, message = "") => {
         if (done) return;
         done = true;
         window.clearTimeout(timer);
-        resolve({ code, err: err || message });
+        resolve({ code, out, err: err || message });
       };
       let child: ReturnType<ChildProcessModuleLike["spawn"]>;
       try {
         child = cp.spawn(invocation.command, invocation.args, { cwd: home, env, shell, stdio: ["ignore", "pipe", "pipe"] });
       } catch (e) {
-        resolve({ code: null, err: e instanceof Error ? e.message : String(e) });
+        resolve({ code: null, out: "", err: e instanceof Error ? e.message : String(e) });
         return;
       }
       const timer = window.setTimeout(() => {
         child.kill();
         finish(null, "timed out");
       }, TIMEOUT_MS);
+      child.stdout?.setEncoding("utf8");
+      child.stdout?.on("data", (d: string) => (out += d));
       child.stderr?.setEncoding("utf8");
       child.stderr?.on("data", (d: string) => (err += d));
       child.on("error", (e) => finish(null, e.message));
@@ -182,6 +211,11 @@ export async function connectAgents(bridge: string, vault: string): Promise<Conn
     );
     if (!bin) {
       results.push({ agent, status: "missing" });
+      continue;
+    }
+    const current = await run(bin, GET_COMMAND);
+    if (current.code === 0 && alreadyRegistered(current.out + current.err, node, bridge, process.platform)) {
+      results.push({ agent, status: "already" });
       continue;
     }
     const { remove, add } = connectCommands(agent, node, bridge, vault);
