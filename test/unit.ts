@@ -25,7 +25,7 @@ import { ncbiGapMs, ncbiGate, resetNcbiGate } from "../src/ingest/ncbi";
 import { findIdentifier, titleInHead, isPdfMagic, extractPdfHighlights, extractPdfText, extractPdfPages, setPdfjsLoader } from "../src/ingest/pdf";
 import { hasStashedText, appendStash, resolvePdfLink, stashedText, stashRange, STASH_MARKER, STASH_MAX_CHARS } from "../src/ingest/pdfStash";
 import { buildSysPrompt, parseSections, parseMeshList } from "../src/ingest/summarize";
-import { buildTags, MIN_TAGS, fetchPubmedRecord, fetchPmcFullText, tablesToText, esearchUrl, markInLibrary, parseYear } from "../src/ingest/pubmedSearch";
+import { buildTags, MIN_TAGS, fetchPubmedRecord, fetchPmcFullText, tablesToText, esearchUrl, markInLibrary, parseYear, futureIssueNote } from "../src/ingest/pubmedSearch";
 import { findOpenAccess } from "../src/ingest/unpaywall";
 import { checkRetraction } from "../src/ingest/retraction";
 import { CitationGraph } from "../src/graph/citations";
@@ -5362,6 +5362,16 @@ check(
     const bmLoc = { href: "https://onlinelibrary.wiley.com/doi/10.1002/jor.25712/full" };
     runBm({ querySelectorAll: () => [] }, bmLoc, () => {});
     check(bmLoc.href === "obsidian://refwright-add?id=" + encodeURIComponent("10.1002/jor.25712"), "serialized bookmarklet strips the route with the shared cleanUrlDoi");
+  }
+
+  // ── 0.11.12 PubMed issue date vs epub (PMID 41861038: pubdate "2026 Dec 15", epubdate "2026 Mar 20") ──
+  {
+    const today = new Date(2026, 11, 9);
+    check(futureIssueNote("2026 Dec 15", "2026 Mar 20", today) === "2026 Dec 15 is the journal issue date; published online 2026 Mar 20", "futureIssueNote: a future issue date names the epub date");
+    check(futureIssueNote("2026 Dec", "2026 Mar 20", today) === undefined, "futureIssueNote: a month without a day counts from its first day (this month is not future)");
+    check(futureIssueNote("2027 Jan", "", today) === "2027 Jan is the journal issue date (not yet reached)", "futureIssueNote: future issue with no epub date");
+    check(futureIssueNote("2026 Dec 9", "2026 Mar 20", today) === undefined, "futureIssueNote: today is not future");
+    check(futureIssueNote(undefined, "2026 Mar 20", today) === undefined, "futureIssueNote: no issue date, no note");
   }
 
 console.log(`unit: all ${passed} assertions passed`);

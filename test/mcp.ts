@@ -413,6 +413,17 @@ async function serviceChecks(): Promise<void> {
   assert.equal(rebuilt, 1, "no second rebuild while one is pending");
   assert.equal(((await service.callTool("library_status", {})) as any).rebuilding, true, "pending counts as rebuilding in library_status");
   plugin.indexManager.rebuildPending = false;
+  // 0.11.12: no index yet (a new vault) — notes written so far wait for a first build nobody had started.
+  // A search starts that build and says so, instead of INDEX_NOT_READY forever.
+  plugin.indexManager.ready = false;
+  await assert.rejects(service.callTool("search_library", { query: "x" }), /INDEX_BUILDING: no search index existed/);
+  assert.equal(rebuilt, 2, "a search with no index starts the first build");
+  plugin.indexManager.rebuilding = true;
+  await assert.rejects(service.callTool("search_library", { query: "x" }), /INDEX_BUILDING: the search index is being built/);
+  await assert.rejects(service.callTool("search_findings", { query: "x" }), /INDEX_BUILDING/);
+  assert.equal(rebuilt, 2, "no second build while one runs");
+  plugin.indexManager.rebuilding = false;
+  plugin.indexManager.ready = true;
   const realRebuild = plugin.indexManager.rebuild;
   const loggedErrors: unknown[][] = [];
   const realError = console.error;

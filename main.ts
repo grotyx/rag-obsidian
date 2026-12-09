@@ -102,7 +102,7 @@ export default class ScholarRagPlugin extends Plugin {
       setCliVaultRoot(vaultPath);
       const mcpVault = new McpVault(
         this.app,
-        (path) => path.startsWith(this.library.folder() + "/"),
+        (path) => path.startsWith(this.library.folder() + "/") && this.indexManager.indexing,
         this.app.vault.configDir,
         (path, allowMissing) => assertVaultPath(vaultPath, path, allowMissing, this.app.vault.configDir)
       );

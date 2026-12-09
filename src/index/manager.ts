@@ -208,6 +208,11 @@ export class IndexManager {
   get ready(): boolean {
     return this.store.ready && !this.rebuilding;
   }
+  /** A queued note will actually be indexed: an index exists or one is being built. With neither (no index yet,
+   *  or the startup restore has not loaded it), queued notes wait for a build — the MCP write result says so. */
+  get indexing(): boolean {
+    return this.store.ready || this.rebuilding || this.rebuildPending;
+  }
   get count(): number {
     return this.store.count;
   }

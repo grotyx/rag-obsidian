@@ -6,6 +6,12 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions
 
 ## [Unreleased]
 
+## [0.11.12] — 2026-12-09
+
+### Fixed
+- **Claude Code / Codex: searching a new vault no longer fails forever with INDEX_NOT_READY.** Notes written before any search index existed waited for a first build that nothing started. `search_library` / `search_findings` now start that build and answer `INDEX_BUILDING` (poll `library_status` until `rebuilding` is false); while a build runs they answer `INDEX_BUILDING` too. A write now returns `indexQueued: true` only when an index exists or is being built.
+- **`search_pubmed` shows the online and issue dates.** Each result carries `issueDate` (the journal issue date, which the citation uses) and `epubDate` (published online). A print issue can be dated months after the online article — e.g. an issue dated next week for a paper online since March — so an issue date still in the future comes with a `dateNote` naming the online date. The metadata is unchanged.
+
 ## [0.11.11] — 2026-12-09
 
 ### Fixed

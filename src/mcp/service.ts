@@ -76,7 +76,7 @@ export const MCP_TOOLS: McpTool[] = [
   },
   {
     name: "rebuild_search_index",
-    description: "Start an update of Obsidian's private search index in the background (re-embeds only new or changed notes and drops deleted ones; a changed embedding model re-embeds everything) and return at once ({status: started | already-running}); poll library_status until rebuilding is false, then check lastRun (error, failed) — indexReady is true during an update, before the new notes are in. Use after INDEX_NOT_READY, an embedding-model change, or notes added outside Obsidian's own editing. Uses embeddings, never a chat or summary LLM.",
+    description: "Start an update of Obsidian's private search index in the background (re-embeds only new or changed notes and drops deleted ones; a changed embedding model re-embeds everything) and return at once ({status: started | already-running}); poll library_status until rebuilding is false, then check lastRun (error, failed) — indexReady is true during an update, before the new notes are in. Use after an embedding-model change, when a write returned indexQueued:false (no index yet), or notes added outside Obsidian's own editing. Uses embeddings, never a chat or summary LLM.",
     inputSchema: objectSchema({}), annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   },
   {
@@ -152,7 +152,7 @@ export const MCP_TOOLS: McpTool[] = [
   },
   {
     name: "search_pubmed",
-    description: "Search PubMed when local evidence is missing. Results are relevance-sorted, capped at limit (max 150); when the returned truncated is true, the query matched more than was returned — narrow it (e.g. a shorter [dp] date range) rather than assume this call saw everything. Review results, then pass an explicit PMID to add_reference. Does not add or summarize papers. With log=true it also writes a search-log note under Searches/ (exact query, date, filters, total, returned PMIDs) and returns logPath.",
+    description: "Search PubMed when local evidence is missing. Results are relevance-sorted, capped at limit (max 150); when the returned truncated is true, the query matched more than was returned — narrow it (e.g. a shorter [dp] date range) rather than assume this call saw everything. Each result carries issueDate (the journal issue date, which item.issued holds) and epubDate (published online); a print issue can be dated months after the epub, so an issue date still in the future comes with dateNote (\"<issue> is the journal issue date; published online <epub>\") — that is normal, not a fabricated record. Review results, then pass an explicit PMID to add_reference. Does not add or summarize papers. With log=true it also writes a search-log note under Searches/ (exact query, date, filters, total, returned PMIDs) and returns logPath.",
     inputSchema: objectSchema({
       query: string("PubMed query."), limit: integer("Maximum results.", 1, 150),
       year_from: integer("Earliest publication year.", 1000, 3000), year_to: integer("Latest publication year.", 1000, 3000),
@@ -399,6 +399,16 @@ export class McpService {
     }
   }
 
+  /** Searches need a built index. With none (a new vault: notes written so far wait in the reindex queue for a
+   *  first build nobody had started), start that build here instead of telling the agent to, and say so. */
+  private requireIndex(): void {
+    const m = this.plugin.indexManager;
+    if (m.ready) return;
+    if (m.rebuilding || m.rebuildPending) throw new Error("INDEX_BUILDING: the search index is being built; poll library_status until rebuilding is false, then search again");
+    this.startRebuild();
+    throw new Error("INDEX_BUILDING: no search index existed, so building it has started; poll library_status until rebuilding is false, then search again");
+  }
+
   /** A full rebuild outlives the bridge's 30 s inactivity timeout, so start it and let the agent poll library_status. */
   private startRebuild(): Record<string, unknown> {
     if (this.plugin.indexManager.rebuilding || this.plugin.indexManager.rebuildPending) return { status: "already-running" };
@@ -450,7 +460,7 @@ export class McpService {
   }
 
   private async searchLibrary(args: Record<string, unknown>): Promise<Record<string, unknown>> {
-    if (!this.plugin.indexManager.ready) throw new Error(this.plugin.indexManager.rebuilding ? "INDEX_REBUILDING: a rebuild is running; retry when it finishes" : "INDEX_NOT_READY: call rebuild_search_index first");
+    this.requireIndex();
     const filters = this.filtersOf(args);
     const rr: RerankOutcome = { asked: false, ok: false };
     const hits = await this.plugin.indexManager.search(
@@ -484,7 +494,7 @@ export class McpService {
     const clinical: SearchFilters = { included, design };
     let keys = stringArrayArg(args, "papers");
     if (!keys) {
-      if (!this.plugin.indexManager.ready) throw new Error(this.plugin.indexManager.rebuilding ? "INDEX_REBUILDING: a rebuild is running; retry when it finishes" : "INDEX_NOT_READY: call rebuild_search_index first");
+      this.requireIndex();
       const hits = await this.plugin.indexManager.search(query, { ...this.filtersOf(args), excludeRetracted }, 30, { rerank, translate: false, eligible: this.eligibleFor() });
       keys = hits.map((h) => h.citekey);
     }

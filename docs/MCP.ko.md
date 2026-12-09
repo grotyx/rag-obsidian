@@ -223,7 +223,7 @@ vault 내용, API key, MCP token을 로그로 출력하지 않습니다. 같은 
 | bridge가 Obsidian을 찾지 못함 | 정확한 vault가 Obsidian Desktop에 열려 있고 MCP가 켜져 있는지 확인 후 재시작 |
 | Windows에서 `CONNECTION_CLOSED`, `mcp-bridge.cjs` 없음 | 0.5.1 이상으로 업데이트하고 Obsidian을 다시 로드한 뒤 MCP를 껐다 켜기 |
 | `ECONNREFUSED` 또는 인증 실패 | 설정에서 **Restart and rotate token**, 외부 클라이언트 재시작 |
-| `INDEX_NOT_READY` | 임베딩 설정 확인 후 `rebuild_search_index` 호출 |
+| `INDEX_BUILDING` | 색인이 없어 검색이 빌드를 시작했거나 빌드 중: `library_status` 의 `rebuilding` 이 false 가 될 때까지 기다린 뒤 다시 검색. 쓰기 결과의 `indexQueued: false` 는 아직 색인이 없다는 뜻 |
 | `CONTENT_CHANGED` | `read_note`로 다시 읽고 새 hash와 내용을 검토한 뒤 재시도 |
 | `NO_SOURCE_TEXT` | PMC 원문과 초록이 모두 없음. 원문을 제공하기 전에는 요약하지 않기 |
 | `INVALID_PATH` | vault 상대 `.md` 경로인지, 설정 폴더/외부 심볼릭 링크가 아닌지 확인 |

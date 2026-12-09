@@ -1,18 +1,36 @@
 import { requestUrl } from "obsidian";
 import { keywordsToTags } from "../data/reference";
-import { esummaryToItem } from "./metadata";
+import { esummaryToItem, parsePubDate } from "./metadata";
 import { CSLItem } from "../types";
 import { ncbiGate } from "./ncbi";
 import { decodeEntities } from "../cite/bibliography";
 import { requestWithRetry } from "../util/retry";
 import { parseMeshList } from "./summarize";
-import { str, rec, arr, numLike } from "../util/json";
+import { str, rec, arr, numLike, optStr } from "../util/json";
 
 /** One PubMed search hit: parsed CSL metadata plus identifiers for follow-up fetches. */
 export interface PubmedHit {
   pmid: string;
   pmc: string; // "PMC1234567" when the article is in PubMed Central, else ""
   item: CSLItem;
+  /** esummary `pubdate` as PubMed gives it — the journal issue date (what `item.issued` holds), which for a
+   *  print issue can lie months after the online publication. */
+  issueDate?: string;
+  /** esummary `epubdate`: published online. */
+  epubDate?: string;
+  /** Set when the issue date is still in the future, so an agent does not take the record for a fabricated one. */
+  dateNote?: string;
+}
+
+/** "issue date; published online <epub>" when `issueDate` is after `today` (missing month/day count as the
+ *  first), else undefined. The metadata itself is never changed. */
+export function futureIssueNote(issueDate: string | undefined, epubDate: string | undefined, today: Date): string | undefined {
+  const dp = parsePubDate(issueDate)?.["date-parts"][0];
+  if (!dp) return undefined;
+  const issue = Date.UTC(dp[0], (dp[1] ?? 1) - 1, dp[2] ?? 1);
+  const now = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
+  if (issue <= now) return undefined;
+  return epubDate ? `${issueDate} is the journal issue date; published online ${epubDate}` : `${issueDate} is the journal issue date (not yet reached)`;
 }
 
 export interface PubmedSearchOpts {
@@ -88,7 +106,11 @@ export async function searchPubmedPage(query: string, opts: PubmedSearchOpts = {
   for (const uid of uids) {
     const parsed = esummaryToItem(uid, result[uid]);
     if (!parsed) continue;
-    hits.push({ pmid: uid, pmc: parsed.pmc, item: parsed.item });
+    const r = rec(result[uid]);
+    const issueDate = optStr(r.pubdate) || undefined;
+    const epubDate = optStr(r.epubdate) || undefined;
+    const dateNote = futureIssueNote(issueDate, epubDate, new Date());
+    hits.push({ pmid: uid, pmc: parsed.pmc, item: parsed.item, issueDate, epubDate, ...(dateNote ? { dateNote } : {}) });
   }
   return { hits, total };
 }
