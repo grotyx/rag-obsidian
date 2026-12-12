@@ -38,7 +38,7 @@ Import PDF ────────────┤→ References/<citekey>.md �
                                   ▼
         chunk (contextual prefix [title|section|year])
                                   ▼
-        EmbeddingProvider → Orama hybrid index (BM25+vector)  ← persisted to plugin dir
+        EmbeddingProvider → VectorStore (BM25 + vector bank)  ← persisted to plugin dir
                                   ▼
         retrieve top-K → LLMClient → answer with [n] anchors → citeproc/format → sources
         OpenAlex referenced_works → CitationGraph (related / coupled / "missing")
@@ -144,7 +144,8 @@ npm run build          # tsc -noEmit + esbuild production
 npm run typecheck      # tsc only
 npm run lint            # eslint-plugin-obsidianmd over main.ts + src/ (community-store review checks)
 npm run test:mcp       # MCP protocol/bridge/HTTP/service/vault security contract checks
-npm test               # unit (790) + MCP checks + live integration suite (327 checks)
+npm run test:unit      # pure-logic unit checks (no network)
+npm test               # unit + MCP checks + live integration suite
 ```
 
 ## Testing approach (important)
@@ -160,7 +161,7 @@ picked on this table; rerun it before changing fusion, expansion or rerank.
 There is no Obsidian headless runner. `test/integration.ts` bundles the **real source modules**
 with `obsidian` aliased to `test/obsidian-shim.ts` (a thin Node stand-in: `requestUrl`→fetch,
 `stringifyYaml`/`parseYaml`→yaml). It exercises the genuine pipeline against **live** APIs
-(Crossref, PubMed, OpenAlex), Orama, a mock LLM HTTP server, and a pdfjs stub. ~90% of the
+(Crossref, PubMed, OpenAlex), a mock LLM HTTP server, and a pdfjs stub. ~90% of the
 plugin is validated this way. Run with `npm test`. Extend by adding numbered sections.
 
 `test/mcp.ts` also launches the generated bridge as a real child process against the actual
@@ -169,8 +170,8 @@ cleanup, request limits, traversal/symlink containment, edit hashes, serialized 
 contracts, PubMed add/source/summary semantics, hash-conflict protection, and source-preserving
 manuscript compilation.
 
-**Verified live**: metadata fetch, note build, chunking, Orama hybrid + persist/restore, embedding
-provider contract (Ollama 896-dim), LLM client request/parse (mock), citation formatting,
+**Verified live**: metadata fetch, note build, chunking, index persist/restore, embedding
+provider contract (Ollama), LLM client request/parse (mock), citation formatting,
 OpenAlex citation graph (real edges + "missing"), pdf text extraction (real 19-page PDF),
 bibliography.
 
@@ -195,8 +196,8 @@ new build, `app:reload` before trusting any in-app check.
 passes). `CONTACT_EMAIL` enables the live Unpaywall check — skipped when unset, so no personal
 address lives in the repo.
 
-**Test vault**: `_testvault/` is the hand-made click-test vault (plugin symlinked into
-`.obsidian/plugins/`); `npm test` builds its own throwaway `_testvault-auto/` and wipes it each
+**Test vault**: `_testvault/` is the hand-made click-test vault (plugin files copied into
+`.obsidian/plugins/academic-paper-citation-manager/`); `npm test` builds its own throwaway `_testvault-auto/` and wipes it each
 run. A vault elsewhere works too (see `.env` → `VAULT_PLUGIN_DIR`, and `npm run deploy`).
 
 ## Working style: plan on Opus, implement on Sonnet subagents
@@ -205,13 +206,12 @@ For any non-trivial coding task in this project (a new feature, a multi-file cha
 fix isn't a one-liner) — not a typo fix or a single-line tweak:
 
 1. **Plan first, fully.** Read the relevant code, form the actual plan (which files, which
-   functions, what the tricky part is), before writing any code. This step deserves the session's
-   full reasoning budget.
-2. **Delegate implementation to Sonnet subagents.** Once the plan is concrete, hand well-scoped
-   pieces to the `Agent` tool with `model: "sonnet"` rather than writing the code inline. Split
-   independent pieces into parallel `Agent` calls in one message (see the tool's own guidance on
-   when a fork vs. a fresh agent is right); a piece with a lot of unresolved judgment calls stays
-   with the orchestrator instead of being delegated half-specified.
+   functions, what the tricky part is), before writing any code.
+2. **Delegate separable implementation to Sonnet subagents.** When the plan splits into sizeable,
+   independent pieces (separate modules or files with clean interfaces), hand each to the `Agent`
+   tool with `model: "sonnet"` and a narrow brief, in parallel `Agent` calls in one message, and ask
+   for a compact report back. Work directly when the change is tightly coupled, when explaining it
+   would take as long as making it, or when a piece still has unresolved judgment calls.
 3. **The orchestrator still verifies.** A subagent's report is not proof — read its diff, run
    `npm run build` / `npm run lint` / `npm test`, and do the in-vault CDP check (see Testing
    approach above) before trusting the work is done. This project's whole testing discipline
@@ -223,7 +223,8 @@ enough to just make directly should still be made directly, plan-then-delegate i
 actually has a planning step worth separating from typing.
 
 **Option B: Meta's Muse Code CLI (`muse`), not a default.** Installed and authenticated on this
-machine (`muse exec --reasoning-effort high "<prompt>"`, headless). Reach for it only when stuck
+machine. Run it in a visible Orca tab (or Terminal window), never headless `muse exec` — see
+`~/.claude/CLAUDE.md` for the command and the TUI-only options. Reach for it only when stuck
 or a genuine second opinion is worth it, or for one large, truly independent chunk of work — never
 as the default path, and always as a deliberate, visible call, never with blanket `--yolo`/
 `--trust-workspace` baked into a habit. Two specific things to hold in mind each time: by default
@@ -299,7 +300,7 @@ in-vault CDP check — before trusting it.
 ## Roadmap / next
 
 See [ROADMAP.md](ROADMAP.md). Community submission instructions are in
-`docs/STORE_SUBMISSION.md`; Phase 4 (sqlite-vec) remains deferred until a library outgrows Orama.
+`docs/STORE_SUBMISSION.md`; Phase 4 (sqlite-vec) remains deferred until a library outgrows the in-memory `VectorStore`.
 
 Done: citeproc-js full CSL (v0.3.0) · cross-identifier dedup on add · secretStorage for API keys
 (v0.4.0) · `main.ts` split into `src/commands/` + the concept-pack feature dropped (MeSH covers it).
@@ -308,9 +309,9 @@ Done: citeproc-js full CSL (v0.3.0) · cross-identifier dedup on add · secretSt
 
 ```bash
 git clone <repo> rag-obsidian && cd rag-obsidian && npm install
-ln -sfn "$(pwd)" "/path/to/Vault/.obsidian/plugins/academic-paper-citation-manager"
-npm run dev
-# Obsidian: enable community plugins, enable RAG Obsidian, Cmd-R after rebuilds
+echo 'VAULT_PLUGIN_DIR=/path/to/Vault/.obsidian/plugins/academic-paper-citation-manager' >> .env
+npm run deploy   # build + copy main.js/manifest.json/styles.css (a symlink makes Obsidian hang)
+# Obsidian: enable community plugins, enable Refwright; after each deploy run "Reload app without saving"
 ```
 
 ## Version bump procedure
@@ -325,8 +326,8 @@ The deck (`presentation/build_deck.py`) reads its version from `manifest.json`, 
 docs (`lecture_script.md`, `slides_content.md`, `lecture_script_tts.md`) hardcode it — grep `v0.X`
 under `presentation/`; the TTS script spells it in Hangul (`영 점 육`), grep `점` there.
 `docs/STORE_SUBMISSION.md`'s release-contract table also hardcodes the version (twice) and the
-maintainer checklist's tag instruction (once) — it went stale for two releases (0.6.1, 0.6.2)
-before anyone noticed, since nothing points at it on a normal release; grep `0.6.` there too.
+maintainer checklist's tag instruction (once); nothing points at it on a normal release, so grep
+the old version there too.
 
 ## Git
 
