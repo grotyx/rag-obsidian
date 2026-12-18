@@ -579,6 +579,7 @@ export default class ScholarRagPlugin extends Plugin {
     }
     const notice = new Notice("Connecting Claude Code and Codex…", 0);
     try {
+      await this.mcpServer?.refreshDiscovery();
       const results = await connectAgents(paths.bridgePath, paths.vaultPath);
       notice.hide();
       new Notice(connectSummary(results), 15000);

@@ -1283,6 +1283,13 @@ async function httpChecks(): Promise<void> {
     assert.equal(fs.statSync(info.bridgePath).isFile(), true);
     const vst = fs.statSync(fs.realpathSync.native(vaultPath));
     assert.equal(JSON.parse(fs.readFileSync(info.discoveryPath, "utf8")).vaultId, `${vst.dev}:${vst.ino}`, "the discovery file names the folder by device and inode");
+    // macOS clears temp files untouched for 3 days while the server keeps running.
+    const discoveryBefore = fs.readFileSync(info.discoveryPath, "utf8");
+    assert.equal(await server.refreshDiscovery(), false, "an intact discovery file is left alone");
+    fs.unlinkSync(info.discoveryPath);
+    assert.equal(await server.refreshDiscovery(), true, "a deleted discovery file is written back");
+    assert.equal(fs.readFileSync(info.discoveryPath, "utf8"), discoveryBefore, "with the same port and token");
+    if (process.platform !== "win32") assert.equal(fs.statSync(info.discoveryPath).mode & 0o777, 0o600);
     if (symlinksWork) {
       assert.equal(fs.lstatSync(info.bridgePath).isSymbolicLink(), false);
       assert.equal(fs.readFileSync(bridgeTarget, "utf8"), "do not overwrite");

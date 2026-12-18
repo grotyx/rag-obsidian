@@ -200,6 +200,9 @@ function json(res: ServerResponse, status: number, value: unknown): void {
 export class McpHttpServer {
   private server: Server | null = null;
   private info: McpConnectionInfo | null = null;
+  /** The discovery file's content, so `refreshDiscovery` can put it back unchanged. */
+  private discovery = "";
+  private refreshTimer: number | null = null;
 
   constructor(private options: McpHttpOptions) {}
 
@@ -342,6 +345,10 @@ export class McpHttpServer {
       discoveryTemp = "";
       this.server = server;
       this.info = { running: true, port, token, vaultPath, bridgePath, discoveryPath };
+      this.discovery = discovery;
+      // macOS deletes temp files nobody touched for 3 days, so a vault left open for days lost its
+      // discovery file while the server kept running and every bridge said "unavailable".
+      this.refreshTimer = window.setInterval(() => void this.refreshDiscovery(), 60 * 60 * 1000);
       return this.info;
     } catch (error) {
       server.close();
@@ -406,7 +413,35 @@ export class McpHttpServer {
     }
   }
 
+  /** Writes the discovery file back if something deleted it while the server runs. True when it did. */
+  refreshDiscovery(): Promise<boolean> {
+    return this.serial(async () => {
+      const info = this.info;
+      if (!info) return false;
+      const { crypto, fs } = loadDesktopNode();
+      try {
+        await fs.lstat(info.discoveryPath);
+        return false;
+      } catch (error) {
+        if ((error as { code?: string }).code !== "ENOENT") return false;
+      }
+      const temp = `${info.discoveryPath}.${process.pid}.${crypto.randomBytes(8).toString("hex")}.tmp`;
+      try {
+        await fs.writeFile(temp, this.discovery, { mode: 0o600, flag: "wx" });
+        await fs.chmod(temp, 0o600);
+        await fs.rename(temp, info.discoveryPath);
+        return true;
+      } catch (error) {
+        try { await fs.unlink(temp); } catch { /* best-effort cleanup */ }
+        console.warn("[Refwright] MCP discovery refresh failed", error);
+        return false;
+      }
+    });
+  }
+
   private async stopNow(): Promise<void> {
+    if (this.refreshTimer !== null) window.clearInterval(this.refreshTimer);
+    this.refreshTimer = null;
     const server = this.server;
     const info = this.info;
     this.server = null;

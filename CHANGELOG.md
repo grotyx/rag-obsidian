@@ -6,6 +6,11 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions
 
 ## [Unreleased]
 
+## [0.11.13] — 2026-12-18
+
+### Fixed
+- **Claude Code / Codex no longer lose a vault left open for days.** macOS deletes temporary files nobody has touched for three days, and the file that tells the bridge where the running plugin listens lives there — so after a few days every agent reported "Obsidian MCP is unavailable" although the plugin was still serving. The plugin now checks for that file every hour and when **Connect Claude Code and Codex** is pressed, and writes it back if it is gone.
+
 ## [0.11.12] — 2026-12-09
 
 ### Fixed
